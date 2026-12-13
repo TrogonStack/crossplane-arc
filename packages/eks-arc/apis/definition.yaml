@@ -1,0 +1,126 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: eksarcclusters.arc.trogonstack.github.io
+spec:
+  group: arc.trogonstack.github.io
+  names:
+    kind: EKSARCCluster
+    plural: eksarcclusters
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                providerConfigRef:
+                  type: object
+                  description: AWS provider configuration for all managed resources in this cluster.
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - ProviderConfig
+                        - ClusterProviderConfig
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                  required:
+                    - kind
+                    - name
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The provider configuration reference is immutable.
+                region:
+                  type: string
+                  description: AWS region containing the supplied subnets.
+                  pattern: '^([a-z]+-)+[0-9]+$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The AWS region is immutable.
+                clusterName:
+                  type: string
+                  description: EKS cluster name in the AWS account and region.
+                  minLength: 1
+                  maxLength: 100
+                  pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]*$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The EKS cluster name is immutable.
+                kubernetesVersion:
+                  type: string
+                  description: EKS Kubernetes minor version, such as 1.35.
+                  pattern: '^1\.[0-9]+$'
+                privateSubnetIds:
+                  type: array
+                  description: Existing private subnets in one VPC across at least two Availability Zones.
+                  minItems: 2
+                  x-kubernetes-list-type: set
+                  items:
+                    type: string
+                    maxLength: 24
+                    pattern: '^subnet-([a-f0-9]{8}|[a-f0-9]{17})$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The private subnet set is immutable.
+                clusterRoleArn:
+                  type: string
+                  description: ARN of the existing EKS control plane IAM role.
+                  pattern: '^arn:[a-z0-9-]+:iam::[0-9]{12}:role/.+$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The EKS cluster role is immutable.
+                systemNodeRoleArn:
+                  type: string
+                  description: ARN of the existing EC2 IAM role for the system node group.
+                  pattern: '^arn:[a-z0-9-]+:iam::[0-9]{12}:role/.+$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The system node role is immutable.
+                adminPrincipalArn:
+                  type: string
+                  description: ARN of the IAM role or IAM user granted cluster administrator access.
+                  pattern: '^arn:[a-z0-9-]+:iam::[0-9]{12}:(role|user)/.+$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The bootstrap administrator principal is immutable.
+                systemNodes:
+                  type: object
+                  description: Fixed size and EC2 instance type of the On-Demand AL2023 x86-64 node group.
+                  default: {}
+                  properties:
+                    count:
+                      type: integer
+                      minimum: 1
+                      default: 2
+                    instanceType:
+                      type: string
+                      pattern: '^[a-z0-9][a-z0-9-]*\.[a-z0-9]+$'
+                      default: t3.medium
+                      x-kubernetes-validations:
+                        - rule: self == oldSelf
+                          message: The system node instance type is immutable.
+              required:
+                - providerConfigRef
+                - region
+                - clusterName
+                - kubernetesVersion
+                - privateSubnetIds
+                - clusterRoleArn
+                - systemNodeRoleArn
+                - adminPrincipalArn
+            status:
+              type: object
+              properties:
+                controlPlaneVersion:
+                  type: string
+                  description: Kubernetes minor version last observed on the EKS control plane.
+          required:
+            - spec

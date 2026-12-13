@@ -1,0 +1,189 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: eks-arc
+spec:
+  compositeTypeRef:
+    apiVersion: arc.trogonstack.github.io/v1alpha1
+    kind: EKSARCCluster
+  mode: Pipeline
+  pipeline:
+    - step: render-eks
+      functionRef:
+        name: crossplane-contrib-function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        patchSets:
+          - name: aws-provider
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.providerConfigRef
+                toFieldPath: spec.providerConfigRef
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.region
+        resources:
+          - name: cluster
+            base:
+              apiVersion: eks.aws.m.upbound.io/v1beta1
+              kind: Cluster
+              spec:
+                forProvider:
+                  accessConfig:
+                    authenticationMode: API
+                    bootstrapClusterCreatorAdminPermissions: false
+                  vpcConfig:
+                    endpointPrivateAccess: true
+                    endpointPublicAccess: false
+            patches:
+              - type: PatchSet
+                patchSetName: aws-provider
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.clusterName
+                toFieldPath: metadata.annotations[crossplane.io/external-name]
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.clusterRoleArn
+                toFieldPath: spec.forProvider.roleArn
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.kubernetesVersion
+                toFieldPath: spec.forProvider.version
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.privateSubnetIds
+                toFieldPath: spec.forProvider.vpcConfig.subnetIds
+                policy:
+                  fromFieldPath: Required
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.version
+                toFieldPath: status.controlPlaneVersion
+          - name: admin-access
+            base:
+              apiVersion: eks.aws.m.upbound.io/v1beta1
+              kind: AccessEntry
+              spec:
+                forProvider:
+                  clusterNameSelector:
+                    matchControllerRef: true
+                  type: STANDARD
+            patches:
+              - type: PatchSet
+                patchSetName: aws-provider
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.adminPrincipalArn
+                toFieldPath: spec.forProvider.principalArn
+                policy:
+                  fromFieldPath: Required
+          - name: admin-policy
+            base:
+              apiVersion: eks.aws.m.upbound.io/v1beta1
+              kind: AccessPolicyAssociation
+              spec:
+                forProvider:
+                  clusterNameSelector:
+                    matchControllerRef: true
+                  principalArnSelector:
+                    matchControllerRef: true
+                  accessScope:
+                    type: cluster
+            patches:
+              - type: PatchSet
+                patchSetName: aws-provider
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.adminPrincipalArn
+                toFieldPath: spec.forProvider.policyArn
+                policy:
+                  fromFieldPath: Required
+                transforms:
+                  - type: string
+                    string:
+                      type: Regexp
+                      regexp:
+                        match: '^arn:([^:]+):'
+                        group: 1
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: arn:%s:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy
+          - name: system-nodes
+            base:
+              apiVersion: eks.aws.m.upbound.io/v1beta1
+              kind: NodeGroup
+              metadata:
+                annotations:
+                  crossplane.io/external-name: system
+              spec:
+                forProvider:
+                  clusterNameSelector:
+                    matchControllerRef: true
+                  amiType: AL2023_x86_64_STANDARD
+                  capacityType: ON_DEMAND
+            patches:
+              - type: PatchSet
+                patchSetName: aws-provider
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.systemNodeRoleArn
+                toFieldPath: spec.forProvider.nodeRoleArn
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.privateSubnetIds
+                toFieldPath: spec.forProvider.subnetIds
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.systemNodes.instanceType
+                toFieldPath: spec.forProvider.instanceTypes[0]
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.systemNodes.count
+                toFieldPath: spec.forProvider.scalingConfig.minSize
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.systemNodes.count
+                toFieldPath: spec.forProvider.scalingConfig.desiredSize
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.systemNodes.count
+                toFieldPath: spec.forProvider.scalingConfig.maxSize
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.controlPlaneVersion
+                toFieldPath: spec.forProvider.version
+          - name: pod-identity-agent
+            base:
+              apiVersion: eks.aws.m.upbound.io/v1beta1
+              kind: Addon
+              spec:
+                forProvider:
+                  clusterNameSelector:
+                    matchControllerRef: true
+                  addonName: eks-pod-identity-agent
+            patches:
+              - type: PatchSet
+                patchSetName: aws-provider
+    - step: sequence-creation
+      functionRef:
+        name: crossplane-contrib-function-sequencer
+      input:
+        apiVersion: sequencer.fn.crossplane.io/v1beta1
+        kind: Input
+        resetCompositeReadiness: true
+        rules:
+          - sequence:
+              - cluster
+              - admin-access
+              - admin-policy
+          - sequence:
+              - cluster
+              - system-nodes
+              - pod-identity-agent
