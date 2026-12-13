@@ -1,0 +1,18 @@
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: EKSARCCluster
+metadata:
+  name: example-runners
+  namespace: example
+spec:
+  providerConfigRef:
+    kind: ProviderConfig
+    name: example-aws
+  region: us-west-2
+  clusterName: example-runners
+  kubernetesVersion: "1.35"
+  privateSubnetIds:
+    - ${PRIVATE_SUBNET_A}
+    - ${PRIVATE_SUBNET_B}
+  clusterRoleArn: arn:aws:iam::${AWS_ACCOUNT_ID}:role/example-eks-cluster
+  systemNodeRoleArn: arn:aws:iam::${AWS_ACCOUNT_ID}:role/example-eks-node
+  adminPrincipalArn: arn:aws:iam::${AWS_ACCOUNT_ID}:role/example-eks-admin

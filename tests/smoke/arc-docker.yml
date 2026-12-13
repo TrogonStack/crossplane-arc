@@ -1,0 +1,24 @@
+name: ARC Docker smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_scale_set:
+        description: GitHub Actions runner scale set name
+        type: string
+        default: arc-docker
+        required: true
+
+permissions: {}
+
+jobs:
+  docker:
+    runs-on: ${{ inputs.runner_scale_set }}
+    timeout-minutes: 10
+    steps:
+      - name: Build and run a container
+        run: |
+          docker build --tag arc-docker-smoke - <<'DOCKERFILE'
+          FROM docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+          DOCKERFILE
+          test "$(docker run --rm arc-docker-smoke echo arc-docker-ok)" = arc-docker-ok

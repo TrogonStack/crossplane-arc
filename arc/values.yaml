@@ -1,0 +1,5 @@
+githubConfigSecret: arc-github-app
+minRunners: 0
+maxRunners: 2
+containerMode:
+  type: dind
