@@ -5,13 +5,13 @@ metadata:
 spec:
   workload: ci
   nodeClass:
-    role: example-karpenter-node
+    role: example-runners-node
     amiFamily: AL2023
     amiSelectorTerms:
       - id: ami-0123456789abcdef0
     subnetSelectorTerms:
       - tags:
-          karpenter.sh/discovery: example-cluster
+          karpenter.sh/discovery: example-runners
     securityGroupSelectorTerms:
       - id: sg-0123456789abcdef0
   nodePool:

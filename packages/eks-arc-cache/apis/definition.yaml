@@ -1,0 +1,91 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: eksarcactionscaches.arc.trogonstack.github.io
+spec:
+  group: arc.trogonstack.github.io
+  names:
+    kind: EKSARCActionsCache
+    plural: eksarcactionscaches
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [providerConfigRef, region, clusterName, bucket, roleName, serviceAccountName]
+              properties:
+                providerConfigRef:
+                  type: object
+                  required: [kind, name]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [ProviderConfig, ClusterProviderConfig]
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The AWS provider configuration is immutable.
+                region:
+                  type: string
+                  pattern: '^(us|af|ap|ca|eu|il|me|mx|sa)-[a-z]+-[0-9]+$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The storage region is immutable.
+                clusterName:
+                  type: string
+                  maxLength: 100
+                  pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]*$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The trusted cluster is immutable.
+                bucket:
+                  type: string
+                  description: A globally unique dedicated bucket name without dots.
+                  minLength: 3
+                  maxLength: 63
+                  pattern: '^[a-z0-9][a-z0-9-]*[a-z0-9]$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The bucket name is immutable.
+                    - rule: "!self.startsWith('xn--') && !self.startsWith('sthree-') && !self.startsWith('amzn-s3-demo-') && !self.endsWith('-s3alias') && !self.endsWith('--ol-s3') && !self.endsWith('--x-s3') && !self.endsWith('--table-s3')"
+                      message: Choose a bucket name without reserved S3 prefixes or suffixes.
+                roleName:
+                  type: string
+                  maxLength: 64
+                  pattern: '^[a-zA-Z0-9+=,.@_-]+$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The IAM role name is immutable.
+                serviceAccountName:
+                  type: string
+                  maxLength: 253
+                  pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The trusted service account is immutable.
+                    - rule: self != 'default'
+                      message: Use a dedicated service account for the cache.
+                managePodIdentity:
+                  type: boolean
+                  default: false
+                  description: Create an EKS Pod Identity association for the cache service account.
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: Association ownership is immutable.
+            status:
+              type: object
+              properties:
+                keyArn:
+                  type: string
+                roleArn:
+                  type: string

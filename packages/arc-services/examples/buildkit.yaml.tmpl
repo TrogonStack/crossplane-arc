@@ -1,0 +1,9 @@
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: ARCBuildKit
+metadata:
+  name: buildkitd
+  namespace: arc-runners
+spec:
+  workload: ci
+  hostPath: /var/lib/arc-buildkit
+  registryMirror: registry-mirror.registry-mirror.svc:5000

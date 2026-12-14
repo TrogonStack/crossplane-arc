@@ -10,6 +10,18 @@ Start with the row that describes the target cluster. Each resource has its own 
 | Existing EKS with Karpenter, needs ARC and CI workers | `EKSARCCapacity`, `ARCController`, `ARCRunnerScaleSet` |
 | New private EKS with dedicated CI workers | `EKSARCCluster` on a management cluster, target bootstrap, then the preceding EKS steps |
 
+## Manage a complete installation on an existing cluster
+
+Use [one ARCInstallation request](../../packages/arc-installation/examples/installation.yaml.tmpl) to group the controller, services and runner pools. Keep the cluster, worker capacity and AWS cache storage independent so they can outlive pools. Skip the individual controller and pool steps below for components in this request.
+
+1. Install the `arc-installation`, `arc` and, for build or cache services, `arc-services` APIs as described below. Review the [installation permissions and ownership rules](../reference/arc-installation.md). Configure the Helm provider's service account before creating any releases.
+1. Reuse Karpenter or install [EKSKarpenterController](../reference/docker-and-karpenter.md#karpenter-controller-on-eks) with [existing or managed IAM access and interruption handling](../reference/eks-karpenter-infrastructure.md). Add [dedicated capacity](#add-dedicated-eks-workers-when-needed) only if needed. The example expects workers labeled and tainted for `workload=ci`.
+1. For a new cache bucket, pre-create the cache namespace through the platform, select `mode: Existing` for it and provision [EKSARCActionsCache](../reference/eks-arc-cache.md). Wait for storage and the Pod Identity association before starting the cache. For existing storage, match the bucket, region, service account name and namespace to the current association.
+1. Edit the installation example. Choose namespace ownership, API and endpoint CIDRs, a public CA source, a secret store reference, the GitHub URL and an unused runner label. Set the storage class for each PVC. Remove optional blocks for integrations you do not use, including their associated mounts, network rules and runner settings.
+1. Sync only the selected requests. Verify the managed namespaces, Secret readiness, service deployments, ARC controller, listener and pool. Run a [Docker job](install-arc.md#verify-docker-on-a-runner), check mirror access, repeat a BuildKit build on one node, and save and restore a cache across two jobs. Check the ARC metrics and monitor status in Datadog.
+
+For a shared controller, omit its component and reference its service account in each pool. To reuse an existing builder, mirror or cache server, omit its component and retain the corresponding connection settings. For a pool alone, use [ARCRunnerScaleSet](../../packages/arc/examples/runner-scale-set.yaml.tmpl) directly.
+
 ## Prepare the target
 
 For a new cluster, follow the [EKS requirements](../reference/eks-arc.md) and [EKS package guide](build-and-render-eks-arc.md). Wait for `EKSARCCluster` to become Ready. Bootstrap Crossplane v2 on the target through its private endpoint. If using dedicated Karpenter workers, install Karpenter with its AWS permissions and authorize the worker IAM role to join the cluster. [Karpenter getting started](https://karpenter.sh/docs/getting-started/)
@@ -18,17 +30,20 @@ For an existing cluster, start with Crossplane v2 on that cluster. The examples 
 
 ## Install the selected APIs
 
+For local source, [render the required bootstrap manifests](bootstrap.md) from the requests. The following manual steps also cover packaged distribution.
+
 Install the [arc package](../../packages/arc/crossplane.yaml) for controllers and runner pools. Add [eks-arc-capacity](../../packages/eks-arc-capacity/crossplane.yaml) only to manage Karpenter resources.
 
-To use local source without a registry, install the provider and function versions in each package's `crossplane.yaml` as Crossplane packages. Reuse compatible installations. Wait for the dependencies to become Healthy. Sync the selected `definition.yaml` and `composition.yaml` pairs from the [API reference](../reference/configurations.md). The files named `crossplane.yaml` contain build metadata.
+To use local source without a registry, install the provider and function versions in each package's `crossplane.yaml` as Crossplane packages. Reuse compatible installations. Wait for the dependencies to become Healthy. Sync the selected `definition.yaml` and `composition.yaml` pairs from each package's `apis/` directory. Review the [API reference](../reference/configurations.md) and separately grant the permissions in the selected packages' `setup/rbac.yaml` files where present. The files named `crossplane.yaml` contain build metadata.
 
 To build distributable artifacts instead, run these commands from the repository root. Install each published artifact through a Crossplane `Configuration` with its OCI reference in `spec.package`.
 
 ```sh
-crossplane xpkg build --package-root packages/arc \
-  --ignore 'render/*.yaml' --package-file arc.xpkg
-crossplane xpkg build --package-root packages/eks-arc-capacity \
-  --ignore 'render/*.yaml,setup/*.yaml' --package-file eks-arc-capacity.xpkg
+for package in arc arc-installation arc-services eks-arc-capacity eks-arc-cache eks-karpenter eks-karpenter-infrastructure
+do
+  crossplane xpkg build --package-root "packages/$package" \
+    --ignore 'render/*.yaml,setup/*.yaml' --package-file "$package.xpkg"
+done
 ```
 
 ## Configure Helm access
@@ -71,8 +86,8 @@ For a pool another reconciler already manages, use a [separate canary pool](migr
 
 ## Check the examples locally
 
-From the repository root, use the Crossplane CLI 2.5.1, Docker, Helm, Python 3 and PyYAML. The tests fetch public charts and images and render the resources locally.
+From the repository root, use the Crossplane CLI 2.5.1, Docker, Helm, Kustomize, Python 3.11+ and PyYAML. The tests fetch public charts and images and render the resources locally. To include Prometheus alert behavior, export `PROMTOOL` with the absolute path to the promtool executable.
 
 ```sh
-python3 tests/test_compositions.py -v
+python3 -m unittest discover -s tests -v
 ```

@@ -20,6 +20,7 @@ spec:
               apiVersion: helm.m.crossplane.io/v1beta1
               kind: Release
               spec:
+                rollbackLimit: 3
                 providerConfigRef:
                   kind: ProviderConfig
                 forProvider:
@@ -31,6 +32,8 @@ spec:
                   skipCreateNamespace: true
                   skipCRDs: false
                   wait: true
+                  waitTimeout: 5m
+                  maxHistory: 20
             patches:
               - type: FromCompositeFieldPath
                 fromFieldPath: metadata.name
@@ -60,5 +63,25 @@ spec:
               - type: FromCompositeFieldPath
                 fromFieldPath: spec.values
                 toFieldPath: spec.forProvider.values
+                policy:
+                  fromFieldPath: Optional
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.skipCRDs
+                toFieldPath: spec.forProvider.skipCRDs
+                policy:
+                  fromFieldPath: Optional
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.helm.rollbackLimit
+                toFieldPath: spec.rollbackLimit
+                policy:
+                  fromFieldPath: Optional
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.helm.waitTimeout
+                toFieldPath: spec.forProvider.waitTimeout
+                policy:
+                  fromFieldPath: Optional
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.helm.maxHistory
+                toFieldPath: spec.forProvider.maxHistory
                 policy:
                   fromFieldPath: Optional

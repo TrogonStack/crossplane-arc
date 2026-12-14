@@ -1,0 +1,15 @@
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: EKSARCActionsCache
+metadata:
+  name: cache-storage
+  namespace: actions-cache
+spec:
+  providerConfigRef:
+    kind: ProviderConfig
+    name: example-aws
+  region: us-west-2
+  clusterName: example-cluster
+  bucket: example-arc-actions-cache
+  roleName: example-arc-actions-cache
+  serviceAccountName: actions-cache
+  managePodIdentity: false

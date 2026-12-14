@@ -1,0 +1,552 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: arc-installation
+spec:
+  compositeTypeRef:
+    apiVersion: arc.trogonstack.github.io/v1alpha1
+    kind: ARCInstallation
+  mode: Pipeline
+  pipeline:
+    - step: prepare-namespaces
+      functionRef:
+        name: crossplane-contrib-function-go-templating
+      input:
+        apiVersion: gotemplating.fn.crossplane.io/v1beta1
+        kind: GoTemplate
+        source: Inline
+        inline:
+          template: |
+            {{ $xr := getCompositeResource . }}
+            {{ $s := $xr.spec }}
+            {{ $id := $xr.metadata.name }}
+            {{ $namespaces := dict }}
+            {{ $bundle := "" }}
+            {{ with $s.caBundle }}
+            ---
+            apiVersion: meta.gotemplating.fn.crossplane.io/v1alpha1
+            kind: ExtraResources
+            requirements:
+              public-ca:
+                apiVersion: v1
+                kind: ConfigMap
+                namespace: {{ .namespace | quote }}
+                matchName: {{ .name | quote }}
+            {{ if hasKey (default (dict) $.requiredResources) "public-ca" }}
+            {{ $sources := getExtraResources $ "public-ca" }}
+            {{ if ne (len $sources) 1 }}{{ fail "CA source ConfigMap is missing" }}{{ end }}
+            {{ $bundle = index (first $sources).resource.data .key | default "" }}
+            {{ if or (not (contains "-----BEGIN CERTIFICATE-----" $bundle)) (contains "PRIVATE KEY" $bundle) }}
+            {{ fail "CA source must contain a public PEM certificate bundle" }}
+            {{ end }}
+            {{ end }}
+            {{ end }}
+
+            {{ range $s.namespaces }}
+            {{ $ns := .name }}
+            {{ $_ := set $namespaces $ns . }}
+            {{ if eq .mode "Managed" }}
+            {{ $key := printf "namespace-%s" $ns }}
+            {{ $observed := getComposedResource $ $key }}
+            ---
+            apiVersion: v1
+            kind: Namespace
+            metadata:
+              name: {{ $ns | quote }}
+              annotations:
+                {{ setResourceNameAnnotation $key }}
+                gotemplating.fn.crossplane.io/ready: {{ eq $observed.status.phase "Active" | ternary "True" "False" | quote }}
+              labels:
+                {{- $level := .podSecurity }}
+                {{- range list "enforce" "warn" "audit" }}
+                pod-security.kubernetes.io/{{ . }}: {{ $level | quote }}
+                pod-security.kubernetes.io/{{ . }}-version: {{ default "latest" $s.podSecurityVersion | quote }}
+                {{- end }}
+            {{ end }}
+
+            {{ if .createHelmProviderConfig }}
+            ---
+            apiVersion: helm.m.crossplane.io/v1beta1
+            kind: ProviderConfig
+            metadata:
+              name: in-cluster
+              namespace: {{ $ns | quote }}
+              annotations:
+                {{- include "observed" (list $ (printf "bootstrap-helm-%s" $ns)) | nindent 4 }}
+            spec:
+              credentials:
+                source: InjectedIdentity
+            {{ end }}
+            {{ if and .trustCA $bundle }}
+            {{ if and (eq $ns $s.caBundle.namespace) (eq $s.caBundle.name "ca-certificates") }}
+            {{ fail "Choose a CA source outside the distribution targets" }}
+            {{ end }}
+            ---
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: ca-certificates
+              namespace: {{ $ns | quote }}
+              annotations:
+                {{- include "observed" (list $ (printf "bootstrap-ca-%s" $ns)) | nindent 4 }}
+            data:
+              ca-certificates.crt: {{ $bundle | mustToJson }}
+            {{ end }}
+
+            {{ if hasKey . "network" }}
+            {{ $network := .network }}
+            ---
+            apiVersion: networking.k8s.io/v1
+            kind: NetworkPolicy
+            metadata:
+              name: {{ $id }}-isolation
+              namespace: {{ $ns | quote }}
+              annotations:
+                {{- include "observed" (list $ (printf "bootstrap-network-%s" $ns)) | nindent 4 }}
+            spec:
+              podSelector: {}
+              policyTypes: [Ingress, Egress]
+              ingress: []
+              egress:
+                - to:
+                    - namespaceSelector:
+                        matchLabels:
+                          kubernetes.io/metadata.name: kube-system
+                      podSelector:
+                        matchLabels:
+                          k8s-app: kube-dns
+                  ports:
+                    - {protocol: UDP, port: 53}
+                    - {protocol: TCP, port: 53}
+                {{- if or (eq $network.publicEgress "All") (eq $network.publicEgress "HTTPS") }}
+                - to:
+                    - ipBlock:
+                        cidr: 0.0.0.0/0
+                        except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+                  {{- if eq $network.publicEgress "HTTPS" }}
+                  ports: [{protocol: TCP, port: 443}]
+                  {{- end }}
+                {{- end }}
+                {{- with $network.httpsCidrs }}
+                - to:
+                    {{- range . }}
+                    - ipBlock:
+                        cidr: {{ . | quote }}
+                    {{- end }}
+                  ports: [{protocol: TCP, port: 443}]
+                {{- end }}
+                {{- if $network.eksPodIdentity }}
+                - to:
+                    - ipBlock:
+                        cidr: 169.254.170.23/32
+                  ports: [{protocol: TCP, port: 80}]
+                {{- end }}
+            {{ end }}
+            {{ end }}
+
+            {{ range $s.connections }}
+            {{ range $ns := list .fromNamespace .toNamespace }}
+            {{ if not (hasKey (get $namespaces $ns | default dict) "network") }}
+            {{ fail (printf "Namespace %s needs network isolation before adding connections" $ns) }}
+            {{ end }}
+            {{ end }}
+            ---
+            apiVersion: networking.k8s.io/v1
+            kind: NetworkPolicy
+            metadata:
+              name: {{ $id }}-out-{{ .name }}
+              namespace: {{ .fromNamespace | quote }}
+              annotations:
+                {{- include "observed" (list $ (printf "bootstrap-out-%s" .name)) | nindent 4 }}
+            spec:
+              podSelector: {}
+              policyTypes: [Egress]
+              egress:
+                - to:
+                    - namespaceSelector:
+                        matchLabels:
+                          kubernetes.io/metadata.name: {{ .toNamespace | quote }}
+                      podSelector:
+                        matchLabels: {{ .toPodLabels | mustToJson }}
+                  ports: [{protocol: TCP, port: {{ .port }}}]
+            ---
+            apiVersion: networking.k8s.io/v1
+            kind: NetworkPolicy
+            metadata:
+              name: {{ $id }}-in-{{ .name }}
+              namespace: {{ .toNamespace | quote }}
+              annotations:
+                {{- include "observed" (list $ (printf "bootstrap-in-%s" .name)) | nindent 4 }}
+            spec:
+              podSelector:
+                matchLabels: {{ .toPodLabels | mustToJson }}
+              policyTypes: [Ingress]
+              ingress:
+                - from:
+                    - namespaceSelector:
+                        matchLabels:
+                          kubernetes.io/metadata.name: {{ .fromNamespace | quote }}
+                  ports: [{protocol: TCP, port: {{ .port }}}]
+            {{ end }}
+
+            {{ with $s.githubApp }}
+            {{ if not (hasKey $namespaces .namespace) }}{{ fail "Declare the GitHub App namespace" }}{{ end }}
+            {{ $secret := getComposedResource $ "bootstrap-github" | default dict }}
+            ---
+            apiVersion: external-secrets.io/v1
+            kind: ExternalSecret
+            metadata:
+              name: {{ .name | quote }}
+              namespace: {{ .namespace | quote }}
+              annotations:
+                {{ setResourceNameAnnotation "bootstrap-github" }}
+                gotemplating.fn.crossplane.io/ready: {{ (getResourceCondition "Ready" $secret).Status | quote }}
+            spec:
+              refreshInterval: 1h
+              secretStoreRef: {{ .secretStoreRef | mustToJson }}
+              target:
+                name: {{ .name | quote }}
+                creationPolicy: Owner
+                {{- if .identifiers }}
+                template:
+                  engineVersion: v2
+                  data:
+                    github_app_id: {{ .identifiers.appId | quote }}
+                    github_app_installation_id: {{ .identifiers.installationId | quote }}
+                    github_app_private_key: {{ "{{ .privateKey }}" | quote }}
+              data:
+                - secretKey: privateKey
+                  remoteRef:
+                    key: {{ .remoteKey | quote }}
+                {{- else }}
+              data:
+                {{- $record := .remoteKey }}
+                {{- range list "github_app_id" "github_app_installation_id" "github_app_private_key" }}
+                - secretKey: {{ . }}
+                  remoteRef:
+                    key: {{ $record | quote }}
+                    property: {{ . }}
+                {{- end }}
+                {{- end }}
+            {{ end }}
+
+            {{- define "observed" -}}
+            {{ setResourceNameAnnotation (last .) }}
+            gotemplating.fn.crossplane.io/ready: {{ getComposedResource (first .) (last .) | empty | ternary "False" "True" | quote }}
+            {{- end }}
+    - step: configure-monitoring
+      functionRef:
+        name: crossplane-contrib-function-go-templating
+      input:
+        apiVersion: gotemplating.fn.crossplane.io/v1beta1
+        kind: GoTemplate
+        source: Inline
+        inline:
+          template: |
+            {{ $xr := getCompositeResource . }}
+            {{ $s := $xr.spec }}
+            {{ $id := $xr.metadata.name }}
+            {{ range $backend := list "datadog" "prometheus" }}
+            {{ with get $s $backend }}
+            {{ $dd := . }}
+            {{ $prefix := ternary "prometheus-" "" (eq $backend "prometheus") }}
+            {{ $scrape := printf "%sscrape" $prefix }}
+            {{ $egress := printf "%sscraper-egress" $prefix }}
+            {{ $targets := dict "matchExpressions" (list (dict "key" "app.kubernetes.io/component" "operator" "In" "values" (list "controller-manager" "runner-scale-set-listener"))) }}
+            {{ $ns := dict }}
+            {{ range $s.namespaces }}{{ $_ := set $ns .name . }}{{ end }}
+            {{ if not (hasKey $ns .controllerNamespace) }}{{ fail "Declare the namespace watched for controller metrics" }}{{ end }}
+            {{ if hasKey (get $ns .controllerNamespace) "network" }}
+            ---
+            apiVersion: networking.k8s.io/v1
+            kind: NetworkPolicy
+            metadata:
+              name: {{ $id }}-{{ $scrape }}
+              namespace: {{ .controllerNamespace | quote }}
+              annotations:
+                {{ setResourceNameAnnotation (printf "bootstrap-%s" $scrape) }}
+                gotemplating.fn.crossplane.io/ready: {{ getComposedResource $ (printf "bootstrap-%s" $scrape) | empty | ternary "False" "True" | quote }}
+            spec:
+              policyTypes: [Ingress]
+              podSelector: {{ $targets | mustToJson }}
+              ingress:
+                - from:
+                    - namespaceSelector:
+                        matchLabels:
+                          kubernetes.io/metadata.name: {{ .agentNamespace | quote }}
+                      podSelector:
+                        matchLabels: {{ .agentLabels | mustToJson }}
+                  ports: [{protocol: TCP, port: 8080}]
+            {{ end }}
+            {{ if .manageAgentEgress }}
+            ---
+            apiVersion: networking.k8s.io/v1
+            kind: NetworkPolicy
+            metadata:
+              name: {{ $id }}-{{ $egress }}
+              namespace: {{ .agentNamespace | quote }}
+              annotations:
+                {{ setResourceNameAnnotation (printf "bootstrap-%s" $egress) }}
+                gotemplating.fn.crossplane.io/ready: {{ getComposedResource $ (printf "bootstrap-%s" $egress) | empty | ternary "False" "True" | quote }}
+            spec:
+              policyTypes: [Egress]
+              podSelector:
+                matchLabels: {{ .agentLabels | mustToJson }}
+              egress:
+                - to:
+                    - namespaceSelector:
+                        matchLabels:
+                          kubernetes.io/metadata.name: {{ .controllerNamespace | quote }}
+                      podSelector: {{ $targets | mustToJson }}
+                  ports: [{protocol: TCP, port: 8080}]
+            {{ end }}
+            {{ if eq $backend "prometheus" }}
+            ---
+            apiVersion: monitoring.coreos.com/v1
+            kind: PodMonitor
+            metadata:
+              name: {{ $id }}
+              namespace: {{ .controllerNamespace | quote }}
+              labels: {{ default dict .labels | mustToJson }}
+              annotations:
+                {{ setResourceNameAnnotation "alert-pod-monitor" }}
+                gotemplating.fn.crossplane.io/ready: {{ getComposedResource $ "alert-pod-monitor" | empty | ternary "False" "True" | quote }}
+            spec:
+              selector:
+                matchLabels:
+                  arc.trogonstack.github.io/installation: {{ $id | quote }}
+              podMetricsEndpoints:
+                - path: /metrics
+                  interval: 30s
+                  relabelings:
+                    - action: keep
+                      sourceLabels: [__meta_kubernetes_pod_container_name]
+                      regex: manager|listener
+                    - targetLabel: __address__
+                      sourceLabels: [__meta_kubernetes_pod_ip]
+                      regex: '(.+)'
+                      replacement: '${1}:8080'
+                    - targetLabel: __address__
+                      sourceLabels: [__meta_kubernetes_pod_ip]
+                      regex: '(.+:.+)'
+                      replacement: '[${1}]:8080'
+                    - targetLabel: arc_installation
+                      replacement: {{ $id | quote }}
+            {{ if .alerts }}
+            ---
+            apiVersion: monitoring.coreos.com/v1
+            kind: PrometheusRule
+            metadata:
+              name: {{ $id }}
+              namespace: {{ .controllerNamespace | quote }}
+              labels: {{ default dict .labels | mustToJson }}
+              annotations:
+                {{ setResourceNameAnnotation "alert-prometheus-rules" }}
+                gotemplating.fn.crossplane.io/ready: {{ getComposedResource $ "alert-prometheus-rules" | empty | ternary "False" "True" | quote }}
+            spec:
+              groups:
+                - name: arc.{{ $id }}
+                  rules:
+                    - alert: ARCMetricsUnavailable
+                      expr: 'up{arc_installation="{{ $id }}"} == 0 or absent(up{arc_installation="{{ $id }}"})'
+                      for: 5m
+                      labels: {severity: warning}
+                      annotations: {summary: "ARC metrics unavailable for {{ $id }}"}
+                    {{- range $s.components }}
+                    {{- if eq .kind "ARCController" }}
+                    - alert: ARCFailedRunners
+                      expr: 'gha_controller_failed_ephemeral_runners{arc_installation="{{ $id }}"} > 0'
+                      for: 5m
+                      labels: {severity: warning}
+                      annotations: {summary: "Failing runners in {{ $id }}"}
+                    - alert: ARCPendingRunners
+                      expr: 'gha_controller_pending_ephemeral_runners{arc_installation="{{ $id }}"} > {{ default 0 $dd.pendingRunnerThreshold }}'
+                      for: 10m
+                      labels: {severity: warning}
+                      annotations: {summary: "Check runner capacity in {{ $id }}"}
+                    {{- break }}
+                    {{- end }}
+                    {{- end }}
+                    {{- range $s.components }}
+                    {{- if eq .kind "ARCRunnerScaleSet" }}
+                    - alert: ARCListenerMissing
+                      expr: 'absent(gha_registered_runners{arc_installation="{{ $id }}",name="{{ .name }}"})'
+                      for: 10m
+                      labels: {severity: critical}
+                      annotations: {summary: "No listener metrics for {{ .name }}"}
+                    {{- end }}
+                    {{- end }}
+            {{ end }}
+            {{ else if .alertMessage }}
+            {{ $queries := dict
+                "failed-runners" (printf "max(last_5m):max:arc.controller.ephemeral_runners.failed{arc_installation:%s} > 0" $id)
+                "missing-listeners" (printf "max(last_5m):sum:arc.controller.listeners.running{arc_installation:%s} < 1" $id) }}
+            {{ if hasKey . "pendingRunnerThreshold" }}
+            {{ $_ := set $queries "pending-runners" (printf "min(last_10m):max:arc.controller.ephemeral_runners.pending{arc_installation:%s} > %d" $id (int .pendingRunnerThreshold)) }}
+            {{ end }}
+            {{ range $name, $query := $queries }}
+            {{ $key := printf "alert-%s" $name }}
+            {{ $monitor := getComposedResource $ $key | default dict }}
+            ---
+            apiVersion: datadoghq.com/v1alpha1
+            kind: DatadogMonitor
+            metadata:
+              name: {{ $id }}-{{ $name }}
+              namespace: {{ $dd.controllerNamespace | quote }}
+              annotations:
+                {{ setResourceNameAnnotation $key }}
+                gotemplating.fn.crossplane.io/ready: {{ and (not (empty $monitor.status.id)) (ne (printf "%s" (getResourceCondition "Error" $monitor).Status) "True") | ternary "True" "False" | quote }}
+            spec:
+              name: {{ printf "ARC %s %s" $id $name | quote }}
+              type: metric alert
+              message: {{ $dd.alertMessage | mustToJson }}
+              query: {{ $query | quote }}
+              tags: ["arc_installation:{{ $id }}"]
+              {{- if eq $name "missing-listeners" }}
+              options:
+                notifyNoData: true
+                noDataTimeframe: 15
+              {{- end }}
+            {{ end }}
+            {{ end }}
+            {{ end }}
+            {{ end }}
+    - step: compose-components
+      functionRef:
+        name: crossplane-contrib-function-go-templating
+      input:
+        apiVersion: gotemplating.fn.crossplane.io/v1beta1
+        kind: GoTemplate
+        source: Inline
+        inline:
+          template: |
+            {{ $xr := getCompositeResource . }}
+            {{ $s := $xr.spec }}
+            {{ $namespaces := dict }}
+            {{ range $s.namespaces }}{{ $_ := set $namespaces .name . }}{{ end }}
+            {{ $builders := dict }}
+            {{ range $s.components }}
+            {{ if eq .kind "ARCBuildKit" }}
+            {{ $socket := printf "%s/run" .spec.hostPath }}
+            {{ if hasKey $builders $socket }}{{ fail "Each BuildKit daemon needs its own host path" }}{{ end }}
+            {{ $_ := set $builders $socket true }}
+            {{ end }}
+            {{ end }}
+            {{ $states := list }}
+            {{ $count := 0 }}
+            {{ range $s.components }}
+            {{ $ns := get $namespaces .namespace }}
+            {{ if not $ns }}{{ fail (printf "Undeclared namespace %s" .namespace) }}{{ end }}
+            {{ if hasKey .spec "crossplane" }}{{ fail "Composition controls belong to the installation" }}{{ end }}
+            {{ $spec := deepCopy .spec }}
+            {{ $pool := eq .kind "ARCRunnerScaleSet" }}
+            {{ $controller := eq .kind "ARCController" }}
+            {{ $stage := ternary "pool" "component" $pool }}
+            {{ $key := printf "%s-%s.%s" $stage .namespace .name }}
+            {{ $observed := getComposedResource $ $key | default dict }}
+            {{ $ready := (getResourceCondition "Ready" $observed).Status }}
+            {{ $synced := (getResourceCondition "Synced" $observed).Status }}
+            {{ if eq $synced "False" }}{{ $ready = "False" }}{{ end }}
+            {{ if eq $ready "True" }}{{ $count = add1 $count }}{{ end }}
+            {{ $states = append $states (dict "name" .name "kind" .kind "namespace" .namespace "ready" $ready "synced" $synced) }}
+            {{ if and (eq $ns.mode "Managed") (or $spec.storage.existingClaim (eq $spec.storage.retentionPolicy "Retain")) }}
+            {{ fail "Use an Existing namespace to preserve retained or external claims" }}
+            {{ end }}
+            {{ if and (eq $ns.mode "Managed") (ne $ns.podSecurity "privileged") (or (eq .kind "ARCBuildKit") (and $pool (eq $spec.values.containerMode.type "dind"))) }}
+            {{ fail "BuildKit and Docker-in-Docker require a privileged namespace" }}
+            {{ end }}
+            {{ if $pool }}
+            {{ if ne .name $spec.values.runnerScaleSetName }}{{ fail "runnerScaleSetName must match the pool name" }}{{ end }}
+            {{ $pod := $spec.values.template.spec | default dict }}
+            {{ range $pod.volumes }}
+            {{ if and .hostPath (hasKey $builders .hostPath.path) }}
+            {{ $groups := $pod.securityContext.supplementalGroups | default list | toStrings }}
+            {{ if not (or (has "1000" $groups) (eq (int $pod.securityContext.runAsGroup) 1000)) }}
+            {{ fail "A runner using managed BuildKit needs supplementalGroups: [1000] for socket access" }}
+            {{ end }}
+            {{ end }}
+            {{ end }}
+            {{ end }}
+            {{ if and $ns.trustCA (not (or $controller $pool)) }}
+            {{ $_ := set $spec "caConfigMapName" "ca-certificates" }}
+            {{ end }}
+            {{ if and $s.prometheus (or $controller $pool) }}
+            {{ $values := $spec.values | default dict }}
+            {{ $label := dict "arc.trogonstack.github.io/installation" $xr.metadata.name }}
+            {{ if $controller }}
+            {{ if ne .namespace $s.prometheus.controllerNamespace }}{{ fail "Controller and Prometheus namespaces must match" }}{{ end }}
+            {{ $settings := dict "controllerManagerAddr" ":8080" "listenerAddr" ":8080" "listenerEndpoint" "/metrics" }}
+            {{ $_ := mustMergeOverwrite $values (dict "metrics" $settings "podLabels" $label) }}
+            {{ else }}
+            {{ if ne $values.controllerServiceAccount.namespace $s.prometheus.controllerNamespace }}{{ fail "Listener and Prometheus namespaces must match" }}{{ end }}
+            {{ $_ := mustMergeOverwrite $values (dict "listenerTemplate" (dict "metadata" (dict "labels" $label))) }}
+            {{ end }}
+            {{ $_ := set $spec "values" $values }}
+            {{ end }}
+            {{ if and $s.datadog (or $controller $pool) }}
+            {{ $values := $spec.values | default dict }}
+            {{ $metrics := list }}
+            {{ if $controller }}
+            {{ if ne .namespace $s.datadog.controllerNamespace }}{{ fail "Controller and monitoring namespaces must match" }}{{ end }}
+            {{ $metrics = list
+                (dict "gha_controller_pending_ephemeral_runners" "controller.ephemeral_runners.pending")
+                (dict "gha_controller_running_ephemeral_runners" "controller.ephemeral_runners.running")
+                (dict "gha_controller_failed_ephemeral_runners" "controller.ephemeral_runners.failed")
+                (dict "gha_controller_outdated_ephemeral_runners" "controller.ephemeral_runners.outdated")
+                (dict "gha_controller_running_listeners" "controller.listeners.running") }}
+            {{ else }}
+            {{ if ne $values.controllerServiceAccount.namespace $s.datadog.controllerNamespace }}{{ fail "Listener and monitoring namespaces must match" }}{{ end }}
+            {{ $metrics = list
+                (dict "gha_assigned_jobs" "jobs.assigned") (dict "gha_running_jobs" "jobs.running")
+                (dict "gha_registered_runners" "runners.registered") (dict "gha_busy_runners" "runners.busy")
+                (dict "gha_idle_runners" "runners.idle") (dict "gha_desired_runners" "runners.desired")
+                (dict "gha_max_runners" "runners.max") (dict "gha_started_jobs" "jobs.started")
+                (dict "gha_completed_jobs" "jobs.completed") }}
+            {{ end }}
+            {{ $instance := dict "namespace" "arc" "service" "arc" "metrics" $metrics "openmetrics_endpoint" "http://%%host%%:8080/metrics" "tags" (list (printf "arc_installation:%s" $xr.metadata.name)) }}
+            {{ $check := dict "openmetrics" (dict "init_config" (dict) "instances" (list $instance)) | mustToJson }}
+            {{ if $controller }}
+            {{ $settings := dict "controllerManagerAddr" ":8080" "listenerAddr" ":8080" "listenerEndpoint" "/metrics" }}
+            {{ $_ := mustMergeOverwrite $values (dict "metrics" $settings "podAnnotations" (dict "ad.datadoghq.com/manager.checks" $check)) }}
+            {{ else }}
+            {{ $annotations := dict "ad.datadoghq.com/listener.checks" $check }}
+            {{ $_ := mustMergeOverwrite $values (dict "listenerTemplate" (dict "metadata" (dict "annotations" $annotations))) }}
+            {{ end }}
+            {{ $_ := set $spec "values" $values }}
+            {{ end }}
+            ---
+            apiVersion: arc.trogonstack.github.io/v1alpha1
+            kind: {{ .kind }}
+            metadata:
+              name: {{ .name | quote }}
+              namespace: {{ .namespace | quote }}
+              annotations:
+                {{ setResourceNameAnnotation $key }}
+                gotemplating.fn.crossplane.io/ready: {{ $ready | quote }}
+            spec: {{ $spec | mustToJson }}
+            {{ end }}
+            ---
+            apiVersion: {{ $xr.apiVersion }}
+            kind: {{ $xr.kind }}
+            status:
+              readyComponents: {{ $count }}
+              totalComponents: {{ len $states }}
+              components: {{ $states | mustToJson }}
+    - step: sequence-creation
+      functionRef:
+        name: crossplane-contrib-function-sequencer
+      input:
+        apiVersion: sequencer.fn.crossplane.io/v1beta1
+        kind: Input
+        resetCompositeReadiness: true
+        rules:
+          - sequence: ["namespace-.*", "(bootstrap|component|pool|alert)-.*"]
+            condition: observed.composite.resource.spec.namespaces.exists(n, n.mode == 'Managed')
+          - sequence: ["bootstrap-.*", "(component|pool)-.*"]
+            condition: >-
+              has(observed.composite.resource.spec.githubApp) ||
+              observed.composite.resource.spec.namespaces.exists(n,
+                has(n.network) || (has(n.trustCA) && n.trustCA) ||
+                (has(n.createHelmProviderConfig) && n.createHelmProviderConfig))
+          - sequence: ["component-.*", "pool-.*"]
+            condition: observed.composite.resource.spec.components.exists(c, c.kind != 'ARCRunnerScaleSet')

@@ -1,0 +1,24 @@
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: ARCInstallation
+metadata:
+  name: shared-ci
+spec:
+  namespaces:
+    - name: arc-runners
+      mode: Existing
+  components:
+    - kind: ARCRunnerScaleSet
+      name: arc-canary
+      namespace: arc-runners
+      spec:
+        providerConfigRef:
+          name: in-cluster
+        values:
+          githubConfigUrl: https://github.com/example-org/example-repo
+          githubConfigSecret: arc-github-app
+          controllerServiceAccount:
+            namespace: arc-systems
+            name: arc-gha-rs-controller
+          runnerScaleSetName: arc-canary
+          minRunners: 0
+          maxRunners: 1

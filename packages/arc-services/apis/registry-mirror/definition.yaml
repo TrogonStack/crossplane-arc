@@ -1,0 +1,79 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: arcregistrymirrors.arc.trogonstack.github.io
+spec:
+  group: arc.trogonstack.github.io
+  names:
+    kind: ARCRegistryMirror
+    plural: arcregistrymirrors
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: self.metadata.name.size() <= 63 && self.metadata.name.matches('^[a-z][a-z0-9-]*$')
+              message: Use a DNS label starting with a letter for the workload name.
+            - rule: "!has(self.spec.storage.retentionPolicy) || self.spec.storage.retentionPolicy != 'Retain' || self.metadata.name.size() <= 58"
+              message: Use at most 58 characters to leave room for the governing Service name.
+          properties:
+            spec:
+              type: object
+              required: [storage]
+              properties:
+                caConfigMapName:
+                  type: string
+                  description: Same-namespace ConfigMap containing a complete ca-certificates.crt bundle.
+                  minLength: 1
+                nodeSelector:
+                  type: object
+                  additionalProperties:
+                    type: string
+                tolerations:
+                  type: array
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                port:
+                  type: integer
+                  description: ClusterIP service port.
+                  minimum: 1
+                  maximum: 65535
+                  default: 5000
+                storage:
+                  type: object
+                  properties:
+                    existingClaim:
+                      type: string
+                      maxLength: 253
+                      description: Name of an externally managed PVC in this namespace.
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+                    retentionPolicy:
+                      type: string
+                      description: Retain keeps the generated claim after service deletion. Delete is the default.
+                      enum: [Delete, Retain]
+                    storageClassName:
+                      type: string
+                      minLength: 1
+                    size:
+                      type: string
+                      description: Requested persistent volume size.
+                      pattern: '^[1-9][0-9]*(Mi|Gi|Ti)$'
+                  x-kubernetes-validations:
+                    - rule: has(self.existingClaim) != has(self.size)
+                      message: Specify exactly one of existingClaim and size.
+                    - rule: "!has(self.existingClaim) || (!has(self.storageClassName) && !has(self.retentionPolicy))"
+                      message: Existing claims are managed by their owner.
+                    - rule: has(self.existingClaim) == has(oldSelf.existingClaim) && (!has(self.existingClaim) || self.existingClaim == oldSelf.existingClaim)
+                      message: Claim identity and ownership cannot change in place.
+                    - rule: "(has(self.retentionPolicy) && self.retentionPolicy == 'Retain') == (has(oldSelf.retentionPolicy) && oldSelf.retentionPolicy == 'Retain')"
+                      message: Claim retention cannot change in place.
+                    - rule: "!has(self.retentionPolicy) || self.retentionPolicy != 'Retain' || (has(self.size) && has(oldSelf.size) && self.size == oldSelf.size)"
+                      message: StatefulSet claim templates have immutable sizes. Expand the retained claim separately.
+                    - rule: has(self.storageClassName) == has(oldSelf.storageClassName) && (!has(self.storageClassName) || self.storageClassName == oldSelf.storageClassName)
+                      message: Storage class is immutable.

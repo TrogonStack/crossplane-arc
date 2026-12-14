@@ -2,6 +2,7 @@
 
 ## How-to guides
 
+- [Bootstrap ARC from source on an existing cluster](how-to/bootstrap.md)
 - [Deploy runner pools with Crossplane](how-to/deploy-with-crossplane.md)
 - [Install ARC with Helm and verify a runner](how-to/install-arc.md)
 - [Move jobs from an existing ARC scale set](how-to/migrate-arc.md)
@@ -10,4 +11,9 @@
 ## Reference
 
 - [Crossplane packages, resource ownership and placement](reference/configurations.md)
+- [ARCInstallation, namespace ownership, secrets, networking and monitoring](reference/arc-installation.md)
+- [Per-node BuildKit, Docker Hub mirror and Actions cache](reference/arc-services.md)
+- [Actions cache S3 storage, KMS encryption and EKS Pod Identity](reference/eks-arc-cache.md)
+- [AWS identities and interruption handling for Karpenter](reference/eks-karpenter-infrastructure.md)
+- [Docker daemon settings and Karpenter installation](reference/docker-and-karpenter.md)
 - [EKSARCCluster fields and AWS requirements](reference/eks-arc.md)
