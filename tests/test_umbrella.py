@@ -9,6 +9,8 @@ from pathlib import Path
 import yaml
 from render import PACKAGES
 
+from tools.release import package_metadata
+
 CHILDREN = {
     "arc": ["ARCController", "ARCRunnerScaleSet"],
     "arc-installation": ["ARCInstallation"],
@@ -46,9 +48,11 @@ class UmbrellaTests(unittest.TestCase):
     def test_umbrella_only_depends_on_portable_configurations(self):
         example = PACKAGES / "crossplane-arc/examples/configuration.yaml.tmpl"
         install = yaml.safe_load(example.read_text())
-        prefix = "ghcr.io/trogonstack/crossplane-arc/"
-        source, version = install["spec"]["package"].rsplit(":", 1)
-        self.assertEqual(source, prefix + "bundle")
+        prefix = "ghcr.io/trogonstack/crossplane/crossplane-arc/"
+        version = install["metadata"]["labels"]["app.kubernetes.io/version"]
+        self.assertEqual(
+            install["spec"]["package"], prefix + "crossplane-arc@sha256:<digest>"
+        )
         private = yaml.safe_load(
             example.with_name("private-registry.yaml.tmpl").read_text()
         )
@@ -56,9 +60,10 @@ class UmbrellaTests(unittest.TestCase):
         self.assertEqual(
             private["spec"]["matchImages"], [{"type": "Prefix", "prefix": prefix}]
         )
-        self.assertRegex(version, r"^v\d+\.\d+\.\d+$")
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
         self.assertFalse(install["spec"].get("skipDependencyResolution"))
-        (umbrella,) = extract("crossplane-arc")
+        pins = {name: "sha256:" + str(i) * 64 for i, name in enumerate(CHILDREN)}
+        umbrella = package_metadata("crossplane-arc", pins)
         self.assertEqual(umbrella["kind"], "Configuration")
         self.assertCountEqual(
             umbrella["spec"]["dependsOn"],
@@ -67,7 +72,7 @@ class UmbrellaTests(unittest.TestCase):
                     "apiVersion": "pkg.crossplane.io/v1",
                     "kind": "Configuration",
                     "package": prefix + child,
-                    "version": version,
+                    "version": pins[child],
                 }
                 for child in CHILDREN
             ],
@@ -85,7 +90,7 @@ class UmbrellaTests(unittest.TestCase):
             self.assertEqual(len(deps), len({dep["package"] for dep in deps}))
             for dep in deps:
                 self.assertEqual(dep["apiVersion"], "pkg.crossplane.io/v1")
-                self.assertRegex(dep["version"], r"^v\d+\.\d+\.\d+$")
+                self.assertRegex(dep["version"], r"^sha256:[a-f0-9]{64}$")
                 self.assertEqual(pins.setdefault(dep["package"], dep), dep)
             definitions, compositions = [], []
             for obj in resources:

@@ -1,7 +1,10 @@
 """Check a kubectl JSON inventory for conflicts before installing the ARC bundle."""
 
+import argparse
 import json
+import re
 import sys
+from pathlib import Path
 
 if __package__:
     from .bootstrap import PACKAGES, dependencies, documents
@@ -9,15 +12,23 @@ else:
     from bootstrap import PACKAGES, dependencies, documents
 
 
-def inventory_targets():
+def inventory_targets(release):
     root = PACKAGES / "crossplane-arc"
     bundle = documents(root / "examples/configuration.yaml.tmpl")[0]
-    targets = {bundle["spec"]["package"]: ("Configuration", bundle["metadata"]["name"])}
+    digests = release["digests"]
+    version = bundle["metadata"]["labels"]["app.kubernetes.io/version"]
+    if release["version"] != version or not all(
+        re.fullmatch(r"sha256:[a-f0-9]{64}", value) for value in digests.values()
+    ):
+        raise ValueError("Expected the digest inventory from the matching release")
+    name = bundle["metadata"]["name"]
+    ref = bundle["spec"]["package"].replace("sha256:<digest>", digests[name])
+    targets = {ref: ("Configuration", name)}
     definitions = []
     owners = {}
-    for child in documents(root / "crossplane.yaml")[0]["spec"]["dependsOn"]:
+    for child in documents(root / "crossplane.yaml.tmpl")[0]["spec"]["dependsOn"]:
         source = child["package"]
-        ref = source + ":" + child["version"]
+        ref = source + "@" + digests[source.rsplit("/", 1)[1]]
         targets[ref] = ("Configuration", source.split("/", 1)[1].replace("/", "-"))
         for path in (PACKAGES / source.split("/")[-1] / "apis").rglob(
             "definition.yaml"
@@ -32,8 +43,8 @@ def inventory_targets():
     return targets, owners
 
 
-def check(items):
-    targets, owners = inventory_targets()
+def check(items, release):
+    targets, owners = inventory_targets(release)
     installed = {}
     problems = []
     for obj in items:
@@ -44,10 +55,10 @@ def check(items):
         path, _, image = ref.partition("@")[0].rpartition("/")
         source = image.partition(":")[0]
         for expected, (target_kind, target_name) in targets.items():
-            repo = expected.rsplit(":", 1)[0]
+            repo = expected.partition("@")[0]
             if ref != expected:
                 same_repo = f"{path}/{source}" == repo
-                possible_mirror = source == repo.split("/")[-1] and source != "bundle"
+                possible_mirror = source == repo.split("/")[-1]
                 if (
                     (kind, name) == (target_kind, target_name)
                     or same_repo
@@ -89,14 +100,20 @@ def check(items):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--release", required=True, type=Path, help="Extracted release.json"
+    )
+    args = parser.parse_args()
     try:
+        release = json.loads(args.release.read_text())
         inventory = json.load(sys.stdin)
         if inventory.get("kind") != "List" or not isinstance(
             inventory.get("items"), list
         ):
             raise ValueError("Expected a kubectl get -o json List")
-        for line in check(inventory["items"]):
+        for line in check(inventory["items"], release):
             print(line)
         print("No ARC package ownership conflicts detected in this inventory.")
-    except (KeyError, ValueError) as error:
+    except (OSError, KeyError, ValueError) as error:
         sys.exit(str(error))
