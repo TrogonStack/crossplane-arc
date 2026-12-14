@@ -1,0 +1,97 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: eks-arc-capacity
+spec:
+  compositeTypeRef:
+    apiVersion: arc.trogonstack.github.io/v1alpha1
+    kind: EKSARCCapacity
+  mode: Pipeline
+  pipeline:
+    - step: configure-karpenter
+      functionRef:
+        name: crossplane-contrib-function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: node-class
+            base:
+              apiVersion: karpenter.k8s.aws/v1
+              kind: EC2NodeClass
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.name
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.nodeClass
+                toFieldPath: spec
+                policy:
+                  fromFieldPath: Required
+            readinessChecks:
+              - type: MatchCondition
+                matchCondition:
+                  type: Ready
+                  status: "True"
+          - name: node-pool
+            base:
+              apiVersion: karpenter.sh/v1
+              kind: NodePool
+              spec:
+                template:
+                  metadata:
+                    labels:
+                      workload: ci
+                  spec:
+                    nodeClassRef:
+                      group: karpenter.k8s.aws
+                      kind: EC2NodeClass
+                    taints:
+                      - key: workload
+                        value: ci
+                        effect: NoSchedule
+                disruption:
+                  consolidationPolicy: WhenEmpty
+                  consolidateAfter: 5m
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.name
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.template.spec.nodeClassRef.name
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.workload
+                toFieldPath: spec.template.metadata.labels.workload
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.workload
+                toFieldPath: spec.template.spec.taints[0].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.nodePool.requirements
+                toFieldPath: spec.template.spec.requirements
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.nodePool.limits
+                toFieldPath: spec.limits
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.nodePool.expireAfter
+                toFieldPath: spec.template.spec.expireAfter
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.nodePool.disruption
+                toFieldPath: spec.disruption
+                policy:
+                  toFieldPath: ForceMergeObjects
+            readinessChecks:
+              - type: MatchCondition
+                matchCondition:
+                  type: Ready
+                  status: "True"

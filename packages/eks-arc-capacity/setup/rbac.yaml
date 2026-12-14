@@ -1,0 +1,13 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: crossplane-eks-arc-capacity
+  labels:
+    rbac.crossplane.io/aggregate-to-crossplane: "true"
+rules:
+  - apiGroups: [karpenter.k8s.aws]
+    resources: [ec2nodeclasses]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [karpenter.sh]
+    resources: [nodepools]
+    verbs: [get, list, watch, create, update, patch, delete]

@@ -1,6 +1,6 @@
 # Move jobs from an existing ARC scale set
 
-Use the [Helm install](install-arc.md) to register a canary scale set alongside your current one. Both scale sets can share the existing cluster, controller, and worker capacity.
+Register a canary scale set alongside your current one with [ARCRunnerScaleSet](deploy-with-crossplane.md#register-the-pool) or [Helm](install-arc.md). Both scale sets can share the existing cluster, controller, and worker capacity.
 
 1. Check that the installed controller is compatible with the scale-set chart and watches the canary namespace. Set `controllerServiceAccount` to match that controller.
 1. Choose a separate namespace such as `arc-canary` and a Helm release name and `runnerScaleSetName` such as `arc-migration-canary`. Set `githubConfigUrl`, the runner group if needed, and the node selector and tolerations for your trusted CI workers. Create the namespace and wait for your secret manager to deliver the GitHub App Secret, then install the canary scale set.

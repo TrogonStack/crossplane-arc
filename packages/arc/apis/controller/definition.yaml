@@ -1,0 +1,55 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: arccontrollers.arc.trogonstack.github.io
+spec:
+  group: arc.trogonstack.github.io
+  names:
+    kind: ARCController
+    plural: arccontrollers
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: self.metadata.name.size() <= 53
+              message: The controller name must fit the Helm release name limit of 53 characters.
+          properties:
+            spec:
+              type: object
+              required: [providerConfigRef]
+              properties:
+                providerConfigRef:
+                  type: object
+                  description: Helm ProviderConfig in this namespace for the target cluster.
+                  required: [name]
+                  properties:
+                    name:
+                      type: string
+                      minLength: 1
+                values:
+                  type: object
+                  description: Optional chart overrides for the ARC controller.
+                  x-kubernetes-preserve-unknown-fields: true
+                  properties:
+                    namespaceOverride:
+                      type: string
+                      enum: [""]
+                    serviceAccount:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                      x-kubernetes-validations:
+                        - rule: "!has(self.name) || self.name != 'default'"
+                          message: ARC requires a dedicated service account.
+                        - rule: "!has(self.create) || self.create || (has(self.name) && self.name != '')"
+                          message: Specify the service account name when using an existing account.
+                      properties:
+                        create:
+                          type: boolean
+                        name:
+                          type: string

@@ -1,11 +1,11 @@
 # Crossplane ARC
 
-**Crossplane ARC is a deployment kit for self-hosted GitHub Actions runners on Kubernetes.**
+**Crossplane ARC runs self-hosted GitHub Actions runners on Kubernetes.**
 
-**Install Actions Runner Controller (ARC) with Helm on an existing cluster.** The `eks-arc` Crossplane Configuration can provision a private EKS cluster for new runner pools.
+**Add a runner pool to an existing cluster.** Bring your own Actions Runner Controller (ARC) or install one through Crossplane.
 
-**Roll out new runner pools in stages.** Test a canary pool alongside an existing scale set, then move jobs by updating `runs-on` in your workflows.
+**Choose where jobs run.** Reuse your workers, configure dedicated Karpenter capacity on Amazon EKS, or provision a private EKS cluster.
 
-**It’s for platform teams that manage their own CI infrastructure.**
+**Platform teams can share one controller across independently managed runner pools.**
 
-[Documentation](docs/README.md) · [Install ARC](docs/how-to/install-arc.md)
+[Documentation](docs/README.md) · [Deploy with Crossplane](docs/how-to/deploy-with-crossplane.md) · [Install with Helm](docs/how-to/install-arc.md)

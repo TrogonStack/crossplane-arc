@@ -1,0 +1,69 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: arc-runner-scale-set
+spec:
+  compositeTypeRef:
+    apiVersion: arc.trogonstack.github.io/v1alpha1
+    kind: ARCRunnerScaleSet
+  mode: Pipeline
+  pipeline:
+    - step: render-runner-scale-set
+      functionRef:
+        name: crossplane-contrib-function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: runner-scale-set
+            base:
+              apiVersion: helm.m.crossplane.io/v1beta1
+              kind: Release
+              spec:
+                providerConfigRef:
+                  kind: ProviderConfig
+                forProvider:
+                  chart:
+                    repository: oci://ghcr.io/actions/actions-runner-controller-charts
+                    name: gha-runner-scale-set
+                    version: "0.15.1"
+                    digest: sha256:2ae7e43db61047aa3c4182e73c8f58ace35e796fa07d41b64fb3c39e81e1f365
+                  skipCreateNamespace: true
+                  skipCRDs: true
+                  wait: true
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.name
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.annotations[crossplane.io/external-name]
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.namespace
+                toFieldPath: metadata.namespace
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.namespace
+                toFieldPath: spec.forProvider.namespace
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.providerConfigRef.name
+                toFieldPath: spec.providerConfigRef.name
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.values
+                toFieldPath: spec.forProvider.values
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.patchesFrom
+                toFieldPath: spec.forProvider.patchesFrom
+                policy:
+                  fromFieldPath: Optional

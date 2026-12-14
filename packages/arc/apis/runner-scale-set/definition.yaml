@@ -1,0 +1,96 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: arcrunnerscalesets.arc.trogonstack.github.io
+spec:
+  group: arc.trogonstack.github.io
+  names:
+    kind: ARCRunnerScaleSet
+    plural: arcrunnerscalesets
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: self.spec.values.runnerScaleSetName == self.metadata.name
+              message: The runner scale set name must match the resource name.
+          properties:
+            spec:
+              type: object
+              required: [providerConfigRef, values]
+              properties:
+                providerConfigRef:
+                  type: object
+                  description: Helm ProviderConfig in this namespace for the existing cluster.
+                  required: [name]
+                  properties:
+                    name:
+                      type: string
+                      minLength: 1
+                values:
+                  type: object
+                  description: ARC runner chart values for an existing controller.
+                  x-kubernetes-preserve-unknown-fields: true
+                  required:
+                    - githubConfigUrl
+                    - githubConfigSecret
+                    - controllerServiceAccount
+                    - runnerScaleSetName
+                    - minRunners
+                    - maxRunners
+                  x-kubernetes-validations:
+                    - rule: self.minRunners <= self.maxRunners
+                      message: minRunners must be less than or equal to maxRunners.
+                  properties:
+                    githubConfigUrl:
+                      type: string
+                      minLength: 1
+                    githubConfigSecret:
+                      type: string
+                      description: Name of the existing GitHub credentials Secret in this namespace.
+                      minLength: 1
+                    controllerServiceAccount:
+                      type: object
+                      required: [namespace, name]
+                      properties:
+                        namespace:
+                          type: string
+                          minLength: 1
+                        name:
+                          type: string
+                          minLength: 1
+                    runnerScaleSetName:
+                      type: string
+                      maxLength: 45
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                    minRunners:
+                      type: integer
+                      minimum: 0
+                    maxRunners:
+                      type: integer
+                      minimum: 0
+                    namespaceOverride:
+                      type: string
+                      enum: [""]
+                patchesFrom:
+                  type: array
+                  description: Post-render patches from ConfigMaps in this namespace.
+                  items:
+                    type: object
+                    required: [configMapKeyRef]
+                    properties:
+                      configMapKeyRef:
+                        type: object
+                        required: [name, key]
+                        properties:
+                          name:
+                            type: string
+                            minLength: 1
+                          key:
+                            type: string
+                            minLength: 1
