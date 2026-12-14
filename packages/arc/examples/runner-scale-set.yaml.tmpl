@@ -1,0 +1,28 @@
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: ARCRunnerScaleSet
+metadata:
+  name: arc-docker
+  namespace: arc-runners
+spec:
+  providerConfigRef:
+    name: in-cluster
+  values:
+    githubConfigUrl: https://github.com/example-org/example-repo
+    githubConfigSecret: arc-github-app
+    controllerServiceAccount:
+      namespace: arc-systems
+      name: arc-gha-rs-controller
+    runnerScaleSetName: arc-docker
+    minRunners: 0
+    maxRunners: 2
+    containerMode:
+      type: dind
+    template:
+      spec:
+        nodeSelector:
+          workload: ci
+        tolerations:
+          - key: workload
+            operator: Equal
+            value: ci
+            effect: NoSchedule
