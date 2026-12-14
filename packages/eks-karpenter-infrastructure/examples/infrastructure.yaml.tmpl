@@ -1,0 +1,26 @@
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: EKSKarpenterInfrastructure
+metadata:
+  name: workers
+  namespace: karpenter
+spec:
+  providerConfigRef:
+    kind: ProviderConfig
+    name: example-aws
+  accountId: "000000000000"
+  region: us-west-2
+  clusterName: example-runners
+  controller:
+    mode: Managed
+    roleName: example-runners-controller
+    namespace: karpenter
+    serviceAccountName: karpenter
+    managePodIdentity: true
+  node:
+    mode: Managed
+    roleName: example-runners-node
+    manageAccessEntry: true
+    attachCniPolicy: false
+  interruptions:
+    mode: Managed
+    queueName: example-runners-karpenter

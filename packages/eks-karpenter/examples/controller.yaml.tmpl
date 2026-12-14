@@ -1,0 +1,21 @@
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: EKSKarpenterController
+metadata:
+  name: karpenter
+  namespace: karpenter
+spec:
+  providerConfigRef:
+    name: in-cluster
+  values:
+    settings:
+      clusterName: example-runners
+      interruptionQueue: example-runners-karpenter
+    serviceAccount:
+      name: karpenter
+    controller:
+      resources:
+        requests:
+          cpu: "1"
+          memory: 1Gi
+        limits:
+          memory: 1Gi

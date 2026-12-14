@@ -1,0 +1,182 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: arc-buildkit
+spec:
+  compositeTypeRef:
+    apiVersion: arc.trogonstack.github.io/v1alpha1
+    kind: ARCBuildKit
+  mode: Pipeline
+  pipeline:
+    - step: render-buildkit
+      functionRef:
+        name: crossplane-contrib-function-go-templating
+      input:
+        apiVersion: gotemplating.fn.crossplane.io/v1beta1
+        kind: GoTemplate
+        source: Inline
+        inline:
+          template: |
+            {{- $xr := getCompositeResource . -}}
+            {{- $spec := $xr.spec -}}
+            {{- $name := $xr.metadata.name -}}
+            {{- $namespace := $xr.metadata.namespace -}}
+            {{- $workload := default "ci" $spec.workload -}}
+            {{- $image := "docker.io/moby/buildkit:v0.35.0-rootless@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c" -}}
+            {{- $daemon := getComposedResource . "builder" -}}
+            {{- $status := $daemon.status -}}
+            {{- $desired := int $status.desiredNumberScheduled -}}
+            {{- $current := and (not (empty $status)) (eq $status.observedGeneration $daemon.metadata.generation) -}}
+            {{- $ready := and $current (eq (int $status.updatedNumberScheduled) $desired) (eq (int $status.numberReady) $desired) -}}
+            {{- $config := include "buildkitConfig" $spec -}}
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: {{ $name | quote }}
+              namespace: {{ $namespace | quote }}
+              annotations:
+                {{ setResourceNameAnnotation "configuration" }}
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" (not (empty (getComposedResource . "configuration"))) | quote }}
+            data:
+              buildkitd.toml: |-
+                {{- $config | nindent 4 }}
+            ---
+            apiVersion: apps/v1
+            kind: DaemonSet
+            metadata:
+              name: {{ $name | quote }}
+              namespace: {{ $namespace | quote }}
+              annotations:
+                {{ setResourceNameAnnotation "builder" }}
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready | quote }}
+            spec:
+              selector:
+                matchLabels:
+                  app.kubernetes.io/name: {{ $name | quote }}
+              updateStrategy:
+                type: RollingUpdate
+                rollingUpdate: {maxUnavailable: 1}
+              template:
+                metadata:
+                  annotations:
+                    arc.trogonstack.github.io/config-hash: {{ sha256sum $config | quote }}
+                  labels:
+                    app.kubernetes.io/name: {{ $name | quote }}
+                spec:
+                  nodeSelector: {{ merge (dict "workload" $workload) (default (dict) $spec.nodeSelector) | toJson }}
+                  tolerations:
+                    - key: workload
+                      operator: Equal
+                      value: {{ $workload | quote }}
+                      effect: NoSchedule
+                    {{- range $spec.tolerations }}
+                    - {{ toJson . }}
+                    {{- end }}
+                  automountServiceAccountToken: false
+                  enableServiceLinks: false
+                  initContainers:
+                    - name: prepare-directories
+                      image: {{ $image }}
+                      command: [chown, "1000:1000", /home/user/.local/share/buildkit, /run/buildkit]
+                      securityContext:
+                        runAsUser: 0
+                        runAsGroup: 0
+                        allowPrivilegeEscalation: false
+                        capabilities:
+                          drop: [ALL]
+                          add: [CHOWN]
+                      resources:
+                        requests: {cpu: 10m, memory: 16Mi}
+                        limits: {memory: 64Mi}
+                      volumeMounts:
+                        - name: state
+                          mountPath: /home/user/.local/share/buildkit
+                        - name: socket
+                          mountPath: /run/buildkit
+                  containers:
+                    - name: buildkitd
+                      image: {{ $image }}
+                      args:
+                        - --oci-worker-no-process-sandbox
+                        - --config=/etc/buildkit/buildkitd.toml
+                        - --addr=unix:///run/buildkit/buildkitd.sock
+                        - --group=0
+                      {{- if $spec.caConfigMapName }}
+                      env:
+                        - name: SSL_CERT_FILE
+                          value: /etc/ca-bundle/ca-certificates.crt
+                        - name: SSL_CERT_DIR
+                          value: /etc/ca-bundle
+                      {{- end }}
+                      securityContext:
+                        runAsNonRoot: true
+                        runAsUser: 1000
+                        runAsGroup: 1000
+                        seccompProfile:
+                          type: Unconfined
+                        appArmorProfile:
+                          type: Unconfined
+                      readinessProbe:
+                        exec:
+                          command: [buildctl, --addr, "unix:///run/buildkit/buildkitd.sock", debug, workers]
+                        periodSeconds: 10
+                        timeoutSeconds: 5
+                      resources:
+                        requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 256Mi}
+                        limits: {memory: 8Gi, ephemeral-storage: 4Gi}
+                      volumeMounts:
+                        - name: state
+                          mountPath: /home/user/.local/share/buildkit
+                        - name: socket
+                          mountPath: /run/buildkit
+                        - name: config
+                          mountPath: /etc/buildkit
+                          readOnly: true
+                        {{- if $spec.caConfigMapName }}
+                        - name: ca
+                          mountPath: /etc/ca-bundle
+                          readOnly: true
+                        {{- end }}
+                  volumes:
+                    - name: state
+                      hostPath:
+                        path: {{ printf "%s/state" $spec.hostPath | quote }}
+                        type: DirectoryOrCreate
+                    - name: socket
+                      hostPath:
+                        path: {{ printf "%s/run" $spec.hostPath | quote }}
+                        type: DirectoryOrCreate
+                    - name: config
+                      configMap:
+                        name: {{ $name | quote }}
+                    {{- with $spec.caConfigMapName }}
+                    - name: ca
+                      configMap:
+                        name: {{ . | quote }}
+                        items:
+                          - key: ca-certificates.crt
+                            path: ca-certificates.crt
+                    {{- end }}
+            {{- define "buildkitConfig" -}}
+            [worker.oci]
+              enabled = true
+              gc = true
+              [[worker.oci.gcpolicy]]
+                filters = ["type==source.local", "type==source.git.checkout"]
+                keepDuration = "48h"
+              [[worker.oci.gcpolicy]]
+                reservedSpace = "10GB"
+                maxUsedSpace = "40GB"
+                minFreeSpace = "35%"
+              [[worker.oci.gcpolicy]]
+                all = true
+                reservedSpace = "10GB"
+                maxUsedSpace = "40GB"
+                minFreeSpace = "35%"
+            {{- with .registryMirror }}
+            [registry."docker.io"]
+              mirrors = [{{ . | quote }}]
+            [registry.{{ . | quote }}]
+              http = true
+            {{- end }}
+            {{- end }}

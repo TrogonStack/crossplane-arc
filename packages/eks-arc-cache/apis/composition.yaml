@@ -1,0 +1,204 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: eks-arc-cache
+spec:
+  compositeTypeRef:
+    apiVersion: arc.trogonstack.github.io/v1alpha1
+    kind: EKSARCActionsCache
+  mode: Pipeline
+  pipeline:
+    - step: provision-cache-storage
+      functionRef:
+        name: crossplane-contrib-function-go-templating
+      input:
+        apiVersion: gotemplating.fn.crossplane.io/v1beta1
+        kind: GoTemplate
+        source: Inline
+        options: ["missingkey=error"]
+        inline:
+          template: |
+            {{- $xr := getCompositeResource . -}}
+            {{- $spec := $xr.spec -}}
+            {{- $managed := dig "managePodIdentity" false $spec -}}
+            {{- $bucketArn := printf "arn:aws:s3:::%s" $spec.bucket -}}
+            {{- $key := getComposedResource . "key" | default dict -}}
+            {{- $role := getComposedResource . "role" | default dict -}}
+            {{- $keyArn := dig "status" "atProvider" "arn" "" $key -}}
+            {{- $roleArn := dig "status" "atProvider" "arn" "" $role -}}
+
+            {{- /* A transient observation gap must never drop an existing dependent resource. */ -}}
+            {{- $controls := list "ownership" "public-block" "encryption" "transport" "lifecycle" "role" -}}
+            {{- $names := concat (list "bucket" "key") $controls (list "access") -}}
+            {{- if $managed }}{{ $names = append $names "association" }}{{ end -}}
+            {{- $ready := dict -}}
+            {{- $complete := true -}}
+            {{- $hasControls := false -}}
+            {{- range $name := $names -}}
+              {{- $mr := getComposedResource $ $name -}}
+              {{- $ok := and (eq (getResourceCondition "Ready" $mr).Status "True") (ne (getResourceCondition "Synced" $mr).Status "False") -}}
+              {{- $_ := set $ready $name $ok -}}
+              {{- $complete = and $complete $ok -}}
+              {{- if and $mr (has $name $controls) }}{{ $hasControls = true }}{{ end -}}
+            {{- end -}}
+            {{- $hasAccess := getComposedResource . "access" -}}
+            {{- $hasAssociation := getComposedResource . "association" -}}
+            {{- if and (not $keyArn) (or $hasControls $hasAccess $hasAssociation) -}}
+              {{- fail "Waiting for the cache key ARN before updating dependents" -}}
+            {{- end -}}
+            {{- if and $hasAssociation (not $roleArn) -}}
+              {{- fail "Waiting for the cache role ARN before updating the association" -}}
+            {{- end -}}
+
+            {{- define "resource" -}}
+            apiVersion: {{ .group }}.aws.m.upbound.io/v1beta1
+            kind: {{ .kind }}
+            metadata:
+              annotations:
+                {{ setResourceNameAnnotation .name }}
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" (index .ready .name) | quote }}
+                {{- with get . "externalName" }}
+                crossplane.io/external-name: {{ . | quote }}
+                {{- end }}
+            spec:
+              providerConfigRef: {{ .spec.providerConfigRef | toJson }}
+              {{- if or (eq .group "s3") (eq .group "kms") }}
+              managementPolicies: [Observe, Create, Update, LateInitialize]
+              {{- end }}
+              forProvider:
+                {{- if ne .group "iam" }}
+                region: {{ .spec.region | quote }}
+                {{- end }}
+                {{- if and (eq .group "s3") (ne .kind "Bucket") }}
+                bucket: {{ .spec.bucket | quote }}
+                {{- end }}
+            {{- end -}}
+            {{- $common := dict "spec" $spec "ready" $ready -}}
+            ---
+            {{ template "resource" (merge (dict "name" "bucket" "group" "s3" "kind" "Bucket" "externalName" $spec.bucket) $common) }}
+                forceDestroy: false
+            ---
+            {{ template "resource" (merge (dict "name" "key" "group" "kms" "kind" "Key") $common) }}
+                description: {{ printf "Actions cache encryption for %s" $spec.bucket | quote }}
+                enableKeyRotation: true
+                deletionWindowInDays: 30
+
+            {{- $storageReady := and $ready.bucket $ready.key (ne $keyArn "") }}
+            {{- if or $storageReady $hasControls $hasAccess $hasAssociation }}
+            {{- $account := index (splitList ":" $keyArn) 4 }}
+            ---
+            {{ template "resource" (merge (dict "name" "ownership" "group" "s3" "kind" "BucketOwnershipControls") $common) }}
+                rule:
+                  objectOwnership: BucketOwnerEnforced
+            ---
+            {{ template "resource" (merge (dict "name" "public-block" "group" "s3" "kind" "BucketPublicAccessBlock") $common) }}
+                blockPublicAcls: true
+                ignorePublicAcls: true
+                blockPublicPolicy: true
+                restrictPublicBuckets: true
+            ---
+            {{ template "resource" (merge (dict "name" "encryption" "group" "s3" "kind" "BucketServerSideEncryptionConfiguration") $common) }}
+                expectedBucketOwner: {{ $account | quote }}
+                rule:
+                  - applyServerSideEncryptionByDefault:
+                      sseAlgorithm: aws:kms
+                      kmsMasterKeyId: {{ $keyArn | quote }}
+                    bucketKeyEnabled: true
+                    blockedEncryptionTypes: ["SSE-C"]
+            ---
+            {{ template "resource" (merge (dict "name" "transport" "group" "s3" "kind" "BucketPolicy") $common) }}
+                policy: |
+                  {
+                    "Version": "2012-10-17",
+                    "Statement": [
+                      {
+                        "Sid": "RequireTLS", "Effect": "Deny", "Principal": "*", "Action": "s3:*",
+                        "Resource": ["{{ $bucketArn }}", "{{ $bucketArn }}/*"],
+                        "Condition": {"Bool": {"aws:SecureTransport": "false"}}
+                      },
+                      {
+                        "Sid": "PreventEncryptionOverride", "Effect": "Deny", "Principal": "*",
+                        "Action": "s3:PutObject", "Resource": "{{ $bucketArn }}/*",
+                        "Condition": {
+                          "Null": {"s3:x-amz-server-side-encryption": "false"},
+                          "StringNotEquals": {"s3:x-amz-server-side-encryption-aws-kms-key-id": "{{ $keyArn }}"}
+                        }
+                      }
+                    ]
+                  }
+            ---
+            {{ template "resource" (merge (dict "name" "lifecycle" "group" "s3" "kind" "BucketLifecycleConfiguration") $common) }}
+                expectedBucketOwner: {{ $account | quote }}
+                rule:
+                  - id: abort-incomplete-cache-uploads
+                    status: Enabled
+                    filter:
+                      - prefix: gh-actions-cache/
+                    abortIncompleteMultipartUpload:
+                      - daysAfterInitiation: 1
+            ---
+            {{ template "resource" (merge (dict "name" "role" "group" "iam" "kind" "Role" "externalName" $spec.roleName) $common) }}
+                assumeRolePolicy: |
+                  {
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                      "Effect": "Allow",
+                      "Principal": {"Service": "pods.eks.amazonaws.com"},
+                      "Action": ["sts:AssumeRole", "sts:TagSession"],
+                      "Condition": {"StringEquals": {
+                        "aws:RequestTag/eks-cluster-arn": "arn:aws:eks:{{ $spec.region }}:{{ $account }}:cluster/{{ $spec.clusterName }}",
+                        "aws:RequestTag/kubernetes-namespace": "{{ $xr.metadata.namespace }}",
+                        "aws:RequestTag/kubernetes-service-account": "{{ $spec.serviceAccountName }}"
+                      }}
+                    }]
+                  }
+
+            {{- $controlsReady := and $storageReady (ne $roleArn "") }}
+            {{- range $name := $controls }}{{ $controlsReady = and $controlsReady (index $ready $name) }}{{ end }}
+            {{- if or $controlsReady $hasAccess $hasAssociation }}
+            ---
+            {{ template "resource" (merge (dict "name" "access" "group" "iam" "kind" "RolePolicy" "externalName" "actions-cache") $common) }}
+                role: {{ $spec.roleName | quote }}
+                policy: |
+                  {
+                    "Version": "2012-10-17",
+                    "Statement": [
+                      {
+                        "Effect": "Allow", "Action": "s3:ListBucket", "Resource": "{{ $bucketArn }}",
+                        "Condition": {"StringLike": {"s3:prefix": "gh-actions-cache/*"}}
+                      },
+                      {
+                        "Effect": "Allow",
+                        "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+                        "Resource": "{{ $bucketArn }}/gh-actions-cache/*"
+                      },
+                      {
+                        "Effect": "Allow", "Action": ["kms:Decrypt", "kms:GenerateDataKey"],
+                        "Resource": "{{ $keyArn }}",
+                        "Condition": {"StringEquals": {
+                          "kms:ViaService": "s3.{{ $spec.region }}.amazonaws.com",
+                          "kms:EncryptionContext:aws:s3:arn": "{{ $bucketArn }}"
+                        }}
+                      }
+                    ]
+                  }
+            {{- end }}
+            {{- if and $managed (or (and $controlsReady $ready.access) $hasAssociation) }}
+            ---
+            {{ template "resource" (merge (dict "name" "association" "group" "eks" "kind" "PodIdentityAssociation") $common) }}
+                clusterName: {{ $spec.clusterName | quote }}
+                namespace: {{ $xr.metadata.namespace | quote }}
+                serviceAccount: {{ $spec.serviceAccountName | quote }}
+                roleArn: {{ $roleArn | quote }}
+                disableSessionTags: false
+            {{- end }}
+            {{- end }}
+            ---
+            apiVersion: {{ $xr.apiVersion }}
+            kind: {{ $xr.kind }}
+            metadata:
+              annotations:
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" (and $complete (ne $roleArn "") (ne $keyArn "")) | quote }}
+            status:
+              keyArn: {{ $keyArn | quote }}
+              roleArn: {{ $roleArn | quote }}

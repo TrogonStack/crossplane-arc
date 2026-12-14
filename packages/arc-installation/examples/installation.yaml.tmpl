@@ -1,0 +1,188 @@
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: ARCInstallation
+metadata:
+  name: ci
+spec:
+  podSecurityVersion: v1.35
+  namespaces:
+    - name: arc-systems
+      mode: Managed
+      podSecurity: restricted
+      createHelmProviderConfig: true
+      trustCA: true
+      network:
+        publicEgress: HTTPS
+        httpsCidrs: [10.0.0.1/32, 10.0.1.0/24]
+    - name: arc-runners
+      mode: Managed
+      podSecurity: privileged
+      createHelmProviderConfig: true
+      trustCA: true
+      network:
+        publicEgress: All
+    - name: actions-cache
+      mode: Managed
+      podSecurity: restricted
+      trustCA: true
+      network:
+        publicEgress: HTTPS
+        eksPodIdentity: true
+    - name: registry-mirror
+      mode: Managed
+      podSecurity: restricted
+      trustCA: true
+      network:
+        publicEgress: HTTPS
+  connections:
+    - name: cache
+      fromNamespace: arc-runners
+      toNamespace: actions-cache
+      toPodLabels:
+        app.kubernetes.io/name: actions-cache
+      port: 3000
+    - name: mirror
+      fromNamespace: arc-runners
+      toNamespace: registry-mirror
+      toPodLabels:
+        app.kubernetes.io/name: registry-mirror
+      port: 5000
+  caBundle:
+    namespace: platform-trust
+    name: public-roots
+    key: ca-certificates.crt
+  githubApp:
+    namespace: arc-runners
+    name: arc-github-app
+    secretStoreRef:
+      kind: ClusterSecretStore
+      name: platform-secrets
+    remoteKey: ci/github-app
+  datadog:
+    controllerNamespace: arc-systems
+    agentNamespace: datadog
+    agentLabels:
+      app.kubernetes.io/component: agent
+    alertMessage: Check the ARC controller, listener and runner pool.
+  components:
+    - kind: ARCController
+      name: arc
+      namespace: arc-systems
+      spec:
+        skipCRDs: true
+        providerConfigRef:
+          name: in-cluster
+        values:
+          serviceAccount:
+            name: arc-gha-rs-controller
+          podSecurityContext:
+            runAsNonRoot: true
+            seccompProfile: {type: RuntimeDefault}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - name: SSL_CERT_FILE
+              value: /etc/ca-bundle/ca-certificates.crt
+            - name: SSL_CERT_DIR
+              value: /etc/ca-bundle
+          volumeMounts:
+            - name: ca
+              mountPath: /etc/ca-bundle
+              readOnly: true
+          volumes:
+            - name: ca
+              configMap: {name: ca-certificates}
+    - kind: ARCRegistryMirror
+      name: registry-mirror
+      namespace: registry-mirror
+      spec:
+        port: 5000
+        storage: {size: 50Gi}
+    - kind: ARCActionsCache
+      name: actions-cache
+      namespace: actions-cache
+      spec:
+        bucket: example-arc-actions-cache
+        region: us-west-2
+        storage: {size: 5Gi}
+    - kind: ARCBuildKit
+      name: buildkitd
+      namespace: arc-runners
+      spec:
+        workload: ci
+        hostPath: /var/lib/arc-buildkit
+        registryMirror: registry-mirror.registry-mirror.svc:5000
+    - kind: ARCRunnerScaleSet
+      name: arc-docker
+      namespace: arc-runners
+      spec:
+        providerConfigRef:
+          name: in-cluster
+        docker:
+          image: docker:29.8.1-dind@sha256:3f3c01aaaebf7cce837356b688b7c059a4749f10bd7660dec7c58fc454a283f0
+          args:
+            - --registry-mirror=http://registry-mirror.registry-mirror.svc:5000
+            - --insecure-registry=registry-mirror.registry-mirror.svc:5000
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {cpu: "2", memory: 4Gi}
+        values:
+          githubConfigUrl: https://github.com/example-org/example-repo
+          githubConfigSecret: arc-github-app
+          controllerServiceAccount:
+            namespace: arc-systems
+            name: arc-gha-rs-controller
+          runnerScaleSetName: arc-docker
+          minRunners: 0
+          maxRunners: 2
+          containerMode:
+            type: dind
+          listenerTemplate:
+            spec:
+              securityContext:
+                runAsNonRoot: true
+                seccompProfile: {type: RuntimeDefault}
+              containers:
+                - name: listener
+                  securityContext:
+                    allowPrivilegeEscalation: false
+                    readOnlyRootFilesystem: true
+                    capabilities: {drop: [ALL]}
+                  env:
+                    - name: SSL_CERT_FILE
+                      value: /etc/ca-bundle/ca-certificates.crt
+                    - name: SSL_CERT_DIR
+                      value: /etc/ca-bundle
+                  volumeMounts:
+                    - name: ca
+                      mountPath: /etc/ca-bundle
+                      readOnly: true
+              volumes:
+                - name: ca
+                  configMap: {name: ca-certificates}
+          template:
+            spec:
+              nodeSelector: {workload: ci}
+              tolerations:
+                - {key: workload, operator: Equal, value: ci, effect: NoSchedule}
+              securityContext:
+                supplementalGroups: [1000]
+              containers:
+                - name: runner
+                  image: ghcr.io/falcondev-oss/actions-runner:2.339.0@sha256:d9d230357e8c24f2e13b8480ad35b4f265346c201dc888c565cdb1c7a744e836
+                  command: [/home/runner/run.sh]
+                  env:
+                    - name: CUSTOM_ACTIONS_RESULTS_URL
+                      value: http://actions-cache.actions-cache.svc:80/
+                    - name: BUILDKIT_HOST
+                      value: unix:///mnt/buildkit/buildkitd.sock
+                  volumeMounts:
+                    - name: socket
+                      mountPath: /mnt/buildkit
+                      readOnly: true
+              volumes:
+                - name: socket
+                  hostPath:
+                    path: /var/lib/arc-buildkit/run
+                    type: DirectoryOrCreate

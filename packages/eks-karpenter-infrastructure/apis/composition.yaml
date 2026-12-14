@@ -1,0 +1,329 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: eks-karpenter-infrastructure
+spec:
+  compositeTypeRef:
+    apiVersion: arc.trogonstack.github.io/v1alpha1
+    kind: EKSKarpenterInfrastructure
+  mode: Pipeline
+  pipeline:
+    - step: configure-aws-prerequisites
+      functionRef:
+        name: crossplane-contrib-function-go-templating
+      input:
+        apiVersion: gotemplating.fn.crossplane.io/v1beta1
+        kind: GoTemplate
+        source: Inline
+        options: ["missingkey=error"]
+        inline:
+          template: |
+            {{- $xr := getCompositeResource . -}}
+            {{- $s := $xr.spec -}}
+            {{- $controller := $s.controller -}}
+            {{- $node := $s.node -}}
+            {{- $cluster := $s.clusterName -}}
+            {{- $account := $s.accountId -}}
+            {{- $region := $s.region -}}
+            {{- $clusterArn := printf "arn:aws:eks:%s:%s:cluster/%s" $region $account $cluster -}}
+            {{- $controllerArn := printf "arn:aws:iam::%s:role/%s" $account $controller.roleName -}}
+            {{- $nodeArn := printf "arn:aws:iam::%s:role/%s" $account $node.roleName -}}
+            {{- $queue := get $s.interruptions "queueName" -}}
+            {{- $queueArn := printf "arn:aws:sqs:%s:%s:%s" $region $account $queue -}}
+            {{- $ec2 := printf "arn:aws:ec2:%s" $region -}}
+            {{- $profile := printf "arn:aws:iam::%s:instance-profile/*" $account -}}
+
+            {{- define "resource" -}}
+            {{- $root := index . 0 -}}
+            {{- $spec := (getCompositeResource $root).spec -}}
+            {{- $key := index . 1 -}}
+            {{- $group := index . 2 -}}
+            {{- $kind := index . 3 -}}
+            {{- $observed := getComposedResource $root $key -}}
+            {{- $ready := and (eq (getResourceCondition "Ready" $observed).Status "True") (ne (getResourceCondition "Synced" $observed).Status "False") -}}
+            ---
+            apiVersion: {{ $group }}.aws.m.upbound.io/v1beta1
+            kind: {{ $kind }}
+            metadata:
+              labels:
+                arc.trogonstack.github.io/component: {{ $key | quote }}
+              annotations:
+                {{ setResourceNameAnnotation $key }}
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready | quote }}
+                {{- if eq (len .) 5 }}
+                crossplane.io/external-name: {{ last . | quote }}
+                {{- end }}
+            spec:
+              providerConfigRef: {{ $spec.providerConfigRef | mustToJson }}
+              forProvider:
+                {{- if ne $group "iam" }}
+                region: {{ $spec.region | quote }}
+                {{- end }}
+            {{- end -}}
+
+            {{ if eq $node.mode "Managed" }}
+            {{ template "resource" (list $ "node" "iam" "Role" $node.roleName) }}
+                assumeRolePolicy: |
+                  {
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                      "Effect": "Allow", "Action": "sts:AssumeRole",
+                      "Principal": {"Service": "ec2.amazonaws.com"}
+                    }]
+                  }
+                managedPolicyArns:
+                  - arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy
+                  - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly
+                  {{- if get $node "attachCniPolicy" }}
+                  - arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy
+                  {{- end }}
+            {{ end }}
+
+            {{ if $node.manageAccessEntry }}
+            {{ template "resource" (list $ "node-access" "eks" "AccessEntry") }}
+                clusterName: {{ $cluster | quote }}
+                type: EC2_LINUX
+                {{- if eq $node.mode "Managed" }}
+                principalArnFromRoleSelector:
+                  matchControllerRef: true
+                  matchLabels:
+                    arc.trogonstack.github.io/component: node
+                {{- else }}
+                principalArn: {{ $nodeArn | quote }}
+                {{- end }}
+            {{ end }}
+
+            {{ if eq $controller.mode "Managed" }}
+            {{ template "resource" (list $ "controller" "iam" "Role" $controller.roleName) }}
+                assumeRolePolicy: |
+                  {
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                      "Effect": "Allow",
+                      "Principal": {"Service": "pods.eks.amazonaws.com"},
+                      "Action": ["sts:AssumeRole", "sts:TagSession"],
+                      "Condition": {"StringEquals": {
+                        "aws:RequestTag/eks-cluster-arn": "{{ $clusterArn }}",
+                        "aws:RequestTag/kubernetes-namespace": "{{ $controller.namespace }}",
+                        "aws:RequestTag/kubernetes-service-account": "{{ $controller.serviceAccountName }}"
+                      }}
+                    }]
+                  }
+                inlinePolicy:
+                  - name: node-lifecycle
+                    policy: |
+                      {
+                        "Version": "2012-10-17",
+                        "Statement": [
+                          {
+                            "Effect": "Allow", "Action": ["ec2:RunInstances", "ec2:CreateFleet"],
+                            "Resource": [
+                              "{{ $ec2 }}::image/*", "{{ $ec2 }}::snapshot/*",
+                              "{{ $ec2 }}:*:security-group/*", "{{ $ec2 }}:*:subnet/*",
+                              "{{ $ec2 }}:*:capacity-reservation/*", "{{ $ec2 }}:*:placement-group/*"
+                            ]
+                          },
+                          {
+                            "Effect": "Allow", "Action": ["ec2:RunInstances", "ec2:CreateFleet"],
+                            "Resource": "{{ $ec2 }}:*:launch-template/*",
+                            "Condition": {
+                              "StringEquals": {"aws:ResourceTag/kubernetes.io/cluster/{{ $cluster }}": "owned"},
+                              "StringLike": {"aws:ResourceTag/karpenter.sh/nodepool": "*"}
+                            }
+                          },
+                          {
+                            "Effect": "Allow", "Action": ["ec2:RunInstances", "ec2:CreateFleet", "ec2:CreateLaunchTemplate"],
+                            "Resource": [
+                              "{{ $ec2 }}:*:fleet/*", "{{ $ec2 }}:*:instance/*", "{{ $ec2 }}:*:volume/*",
+                              "{{ $ec2 }}:*:network-interface/*", "{{ $ec2 }}:*:launch-template/*", "{{ $ec2 }}:*:spot-instances-request/*"
+                            ],
+                            "Condition": {
+                              "StringEquals": {
+                                "aws:RequestTag/kubernetes.io/cluster/{{ $cluster }}": "owned",
+                                "aws:RequestTag/eks:eks-cluster-name": "{{ $cluster }}"
+                              },
+                              "StringLike": {"aws:RequestTag/karpenter.sh/nodepool": "*"}
+                            }
+                          },
+                          {
+                            "Effect": "Allow", "Action": "ec2:CreateTags",
+                            "Resource": [
+                              "{{ $ec2 }}:*:fleet/*", "{{ $ec2 }}:*:instance/*", "{{ $ec2 }}:*:volume/*",
+                              "{{ $ec2 }}:*:network-interface/*", "{{ $ec2 }}:*:launch-template/*", "{{ $ec2 }}:*:spot-instances-request/*"
+                            ],
+                            "Condition": {
+                              "StringEquals": {
+                                "aws:RequestTag/kubernetes.io/cluster/{{ $cluster }}": "owned",
+                                "aws:RequestTag/eks:eks-cluster-name": "{{ $cluster }}",
+                                "ec2:CreateAction": ["RunInstances", "CreateFleet", "CreateLaunchTemplate"]
+                              },
+                              "StringLike": {"aws:RequestTag/karpenter.sh/nodepool": "*"}
+                            }
+                          },
+                          {
+                            "Effect": "Allow", "Action": "ec2:CreateTags", "Resource": "{{ $ec2 }}:*:instance/*",
+                            "Condition": {
+                              "StringEquals": {"aws:ResourceTag/kubernetes.io/cluster/{{ $cluster }}": "owned"},
+                              "StringLike": {"aws:ResourceTag/karpenter.sh/nodepool": "*"},
+                              "StringEqualsIfExists": {"aws:RequestTag/eks:eks-cluster-name": "{{ $cluster }}"},
+                              "ForAllValues:StringEquals": {"aws:TagKeys": ["eks:eks-cluster-name", "karpenter.sh/nodeclaim", "Name"]}
+                            }
+                          },
+                          {
+                            "Effect": "Allow", "Action": ["ec2:TerminateInstances", "ec2:DeleteLaunchTemplate"],
+                            "Resource": ["{{ $ec2 }}:*:instance/*", "{{ $ec2 }}:*:launch-template/*"],
+                            "Condition": {
+                              "StringEquals": {"aws:ResourceTag/kubernetes.io/cluster/{{ $cluster }}": "owned"},
+                              "StringLike": {"aws:ResourceTag/karpenter.sh/nodepool": "*"}
+                            }
+                          }
+                        ]
+                      }
+                  - name: cluster-integration
+                    policy: |
+                      {
+                        "Version": "2012-10-17",
+                        "Statement": [
+                          {
+                            "Effect": "Allow", "Action": "iam:PassRole", "Resource": "{{ $nodeArn }}",
+                            "Condition": {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}
+                          },
+                          {
+                            "Effect": "Allow", "Action": "iam:CreateInstanceProfile", "Resource": "{{ $profile }}",
+                            "Condition": {
+                              "StringEquals": {
+                                "aws:RequestTag/kubernetes.io/cluster/{{ $cluster }}": "owned",
+                                "aws:RequestTag/eks:eks-cluster-name": "{{ $cluster }}",
+                                "aws:RequestTag/topology.kubernetes.io/region": "{{ $region }}"
+                              },
+                              "StringLike": {"aws:RequestTag/karpenter.k8s.aws/ec2nodeclass": "*"}
+                            }
+                          },
+                          {
+                            "Effect": "Allow", "Action": "iam:TagInstanceProfile", "Resource": "{{ $profile }}",
+                            "Condition": {
+                              "StringEquals": {
+                                "aws:ResourceTag/kubernetes.io/cluster/{{ $cluster }}": "owned",
+                                "aws:ResourceTag/topology.kubernetes.io/region": "{{ $region }}",
+                                "aws:RequestTag/kubernetes.io/cluster/{{ $cluster }}": "owned",
+                                "aws:RequestTag/eks:eks-cluster-name": "{{ $cluster }}",
+                                "aws:RequestTag/topology.kubernetes.io/region": "{{ $region }}"
+                              },
+                              "StringLike": {
+                                "aws:ResourceTag/karpenter.k8s.aws/ec2nodeclass": "*",
+                                "aws:RequestTag/karpenter.k8s.aws/ec2nodeclass": "*"
+                              }
+                            }
+                          },
+                          {
+                            "Effect": "Allow", "Resource": "{{ $profile }}",
+                            "Action": ["iam:AddRoleToInstanceProfile", "iam:RemoveRoleFromInstanceProfile", "iam:DeleteInstanceProfile"],
+                            "Condition": {
+                              "StringEquals": {
+                                "aws:ResourceTag/kubernetes.io/cluster/{{ $cluster }}": "owned",
+                                "aws:ResourceTag/topology.kubernetes.io/region": "{{ $region }}"
+                              },
+                              "StringLike": {"aws:ResourceTag/karpenter.k8s.aws/ec2nodeclass": "*"}
+                            }
+                          },
+                          {
+                            "Effect": "Allow", "Action": "eks:DescribeCluster", "Resource": "{{ $clusterArn }}"
+                          },
+                          {{ if $queue }}
+                          {
+                            "Effect": "Allow", "Resource": "{{ $queueArn }}",
+                            "Action": ["sqs:DeleteMessage", "sqs:GetQueueUrl", "sqs:ReceiveMessage"]
+                          },
+                          {{ end }}
+                          {
+                            "Effect": "Allow", "Resource": "*", "Action": "arc-zonal-shift:GetManagedResource",
+                            "Condition": {"StringEquals": {"arc-zonal-shift:ResourceIdentifier": "{{ $clusterArn }}"}}
+                          },
+                          {
+                            "Effect": "Allow", "Resource": "*",
+                            "Action": [
+                              "ec2:DescribeCapacityReservations", "ec2:DescribeImages", "ec2:DescribeInstances",
+                              "ec2:DescribeInstanceStatus", "ec2:DescribeInstanceTypeOfferings", "ec2:DescribeInstanceTypes",
+                              "ec2:DescribeLaunchTemplates", "ec2:DescribePlacementGroups", "ec2:DescribeSecurityGroups",
+                              "ec2:DescribeSpotPriceHistory", "ec2:DescribeSubnets"
+                            ],
+                            "Condition": {"StringEquals": {"aws:RequestedRegion": "{{ $region }}"}}
+                          },
+                          {
+                            "Effect": "Allow", "Action": "ssm:GetParameter", "Resource": "arn:aws:ssm:{{ $region }}::parameter/aws/service/*"
+                          },
+                          {"Effect": "Allow", "Action": ["pricing:GetProducts", "iam:ListInstanceProfiles"], "Resource": "*"},
+                          {"Effect": "Allow", "Action": "iam:GetInstanceProfile", "Resource": "{{ $profile }}"}
+                        ]
+                      }
+            {{ end }}
+
+            {{ if $controller.managePodIdentity }}
+            {{ template "resource" (list $ "pod-identity" "eks" "PodIdentityAssociation") }}
+                clusterName: {{ $cluster | quote }}
+                namespace: {{ $controller.namespace | quote }}
+                serviceAccount: {{ $controller.serviceAccountName | quote }}
+                disableSessionTags: false
+                {{- if eq $controller.mode "Managed" }}
+                roleArnSelector:
+                  matchControllerRef: true
+                  matchLabels:
+                    arc.trogonstack.github.io/component: controller
+                {{- else }}
+                roleArn: {{ $controllerArn | quote }}
+                {{- end }}
+            {{ end }}
+
+            {{ if eq $s.interruptions.mode "Managed" }}
+            {{ $events := dict
+                "health" (dict "source" (list "aws.health") "detail-type" (list "AWS Health Event"))
+                "spot" (dict "source" (list "aws.ec2") "detail-type" (list "EC2 Spot Instance Interruption Warning"))
+                "rebalance" (dict "source" (list "aws.ec2") "detail-type" (list "EC2 Instance Rebalance Recommendation"))
+                "state" (dict "source" (list "aws.ec2") "detail-type" (list "EC2 Instance State-change Notification"))
+                "reservation" (dict "source" (list "aws.ec2") "detail-type" (list "EC2 Capacity Reservation Instance Interruption Warning")) }}
+            {{ $prefix := printf "karpenter-%s" (sha256sum $queue | trunc 20) }}
+            {{ $rules := list }}
+            {{ range $key, $pattern := $events }}
+            {{ $name := printf "%s-%s" $prefix $key }}
+            {{ $rules = append $rules (printf "arn:aws:events:%s:%s:rule/%s" $region $account $name) }}
+            {{ template "resource" (list $ (printf "rule-%s" $key) "cloudwatchevents" "Rule" $name) }}
+                eventPattern: {{ $pattern | mustToJson | quote }}
+                state: ENABLED
+            {{ template "resource" (list $ (printf "target-%s" $key) "cloudwatchevents" "Target") }}
+                ruleSelector:
+                  matchControllerRef: true
+                  matchLabels:
+                    arc.trogonstack.github.io/component: {{ printf "rule-%s" $key }}
+                arn: {{ $queueArn | quote }}
+                targetId: karpenter
+            {{ end }}
+            {{ template "resource" (list $ "queue" "sqs" "Queue") }}
+                name: {{ $queue | quote }}
+                sqsManagedSseEnabled: true
+                messageRetentionSeconds: 300
+            {{ template "resource" (list $ "queue-policy" "sqs" "QueuePolicy") }}
+                queueUrlSelector:
+                  matchControllerRef: true
+                policy: |
+                  {
+                    "Version": "2012-10-17",
+                    "Statement": [
+                      {
+                        "Effect": "Allow", "Principal": {"Service": "events.amazonaws.com"},
+                        "Action": "sqs:SendMessage", "Resource": "{{ $queueArn }}",
+                        "Condition": {"ArnEquals": {"aws:SourceArn": {{ $rules | mustToJson }}}}
+                      },
+                      {
+                        "Effect": "Deny", "Principal": "*", "Action": "sqs:*", "Resource": "{{ $queueArn }}",
+                        "Condition": {"Bool": {"aws:SecureTransport": "false"}}
+                      }
+                    ]
+                  }
+            {{ end }}
+            ---
+            apiVersion: {{ $xr.apiVersion }}
+            kind: {{ $xr.kind }}
+            status:
+              controllerRoleArn: {{ $controllerArn | quote }}
+              nodeRoleArn: {{ $nodeArn | quote }}
+              interruptionQueue: {{ $queue | quote }}

@@ -1,0 +1,9 @@
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: ARCRegistryMirror
+metadata:
+  name: registry-mirror
+  namespace: registry-mirror
+spec:
+  port: 5000
+  storage:
+    size: 50Gi

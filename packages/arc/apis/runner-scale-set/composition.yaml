@@ -10,60 +10,86 @@ spec:
   pipeline:
     - step: render-runner-scale-set
       functionRef:
-        name: crossplane-contrib-function-patch-and-transform
+        name: crossplane-contrib-function-go-templating
       input:
-        apiVersion: pt.fn.crossplane.io/v1beta1
-        kind: Resources
-        resources:
-          - name: runner-scale-set
-            base:
-              apiVersion: helm.m.crossplane.io/v1beta1
-              kind: Release
-              spec:
-                providerConfigRef:
-                  kind: ProviderConfig
-                forProvider:
-                  chart:
-                    repository: oci://ghcr.io/actions/actions-runner-controller-charts
-                    name: gha-runner-scale-set
-                    version: "0.15.1"
-                    digest: sha256:2ae7e43db61047aa3c4182e73c8f58ace35e796fa07d41b64fb3c39e81e1f365
-                  skipCreateNamespace: true
-                  skipCRDs: true
-                  wait: true
-            patches:
-              - type: FromCompositeFieldPath
-                fromFieldPath: metadata.name
-                toFieldPath: metadata.name
-                policy:
-                  fromFieldPath: Required
-              - type: FromCompositeFieldPath
-                fromFieldPath: metadata.name
-                toFieldPath: metadata.annotations[crossplane.io/external-name]
-                policy:
-                  fromFieldPath: Required
-              - type: FromCompositeFieldPath
-                fromFieldPath: metadata.namespace
-                toFieldPath: metadata.namespace
-                policy:
-                  fromFieldPath: Required
-              - type: FromCompositeFieldPath
-                fromFieldPath: metadata.namespace
-                toFieldPath: spec.forProvider.namespace
-                policy:
-                  fromFieldPath: Required
-              - type: FromCompositeFieldPath
-                fromFieldPath: spec.providerConfigRef.name
-                toFieldPath: spec.providerConfigRef.name
-                policy:
-                  fromFieldPath: Required
-              - type: FromCompositeFieldPath
-                fromFieldPath: spec.values
-                toFieldPath: spec.forProvider.values
-                policy:
-                  fromFieldPath: Required
-              - type: FromCompositeFieldPath
-                fromFieldPath: spec.patchesFrom
-                toFieldPath: spec.forProvider.patchesFrom
-                policy:
-                  fromFieldPath: Optional
+        apiVersion: gotemplating.fn.crossplane.io/v1beta1
+        kind: GoTemplate
+        source: Inline
+        inline:
+          template: |
+            {{ $xr := .observed.composite.resource }}
+            {{ $helm := $xr.spec.helm | default dict }}
+            {{ $observed := .observed.resources | default (dict) }}
+            {{ $patches := $xr.spec.patchesFrom | default (list) }}
+            {{ with $xr.spec.docker }}
+            {{ $name := printf "%s-docker" $xr.metadata.name }}
+            {{ $patches = prepend $patches (dict "configMapKeyRef" (dict "name" $name "key" "patch.yaml")) }}
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: {{ $name | quote }}
+              namespace: {{ $xr.metadata.namespace | quote }}
+              annotations:
+                {{ setResourceNameAnnotation "docker" }}
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" (hasKey $observed "docker") | quote }}
+            data:
+              patch.yaml: |
+                patches:
+                  - target:
+                      group: actions.github.com
+                      kind: AutoscalingRunnerSet
+                      name: {{ $xr.metadata.name | quote }}
+                    patch: |
+                      - op: test
+                        path: /spec/template/spec/initContainers/1/name
+                        value: dind
+                      - op: replace
+                        path: /spec/template/spec/initContainers/1/image
+                        value: {{ .image | mustToJson }}
+                      {{- with .command }}
+                      - op: add
+                        path: /spec/template/spec/initContainers/1/command
+                        value: {{ . | mustToJson }}
+                      {{- end }}
+                      {{- range .args }}
+                      - op: add
+                        path: /spec/template/spec/initContainers/1/args/-
+                        value: {{ . | mustToJson }}
+                      {{- end }}
+                      {{- with .resources }}
+                      - op: add
+                        path: /spec/template/spec/initContainers/1/resources
+                        value: {{ . | mustToJson }}
+                      {{- end }}
+            ---
+            {{ end }}
+            apiVersion: helm.m.crossplane.io/v1beta1
+            kind: Release
+            metadata:
+              name: {{ $xr.metadata.name | quote }}
+              namespace: {{ $xr.metadata.namespace | quote }}
+              annotations:
+                {{ setResourceNameAnnotation "runner-scale-set" }}
+                crossplane.io/external-name: {{ $xr.metadata.name | quote }}
+                gotemplating.fn.crossplane.io/ready: {{ (getResourceCondition "Ready" (get $observed "runner-scale-set" | default (dict))).Status | quote }}
+            spec:
+              rollbackLimit: {{ dig "rollbackLimit" 3 $helm }}
+              providerConfigRef:
+                kind: ProviderConfig
+                name: {{ $xr.spec.providerConfigRef.name | quote }}
+              forProvider:
+                namespace: {{ $xr.metadata.namespace | quote }}
+                chart:
+                  repository: oci://ghcr.io/actions/actions-runner-controller-charts
+                  name: gha-runner-scale-set
+                  version: "0.15.1"
+                  digest: sha256:2ae7e43db61047aa3c4182e73c8f58ace35e796fa07d41b64fb3c39e81e1f365
+                skipCreateNamespace: true
+                skipCRDs: true
+                wait: true
+                waitTimeout: {{ dig "waitTimeout" "5m" $helm | quote }}
+                maxHistory: {{ dig "maxHistory" 20 $helm }}
+                values: {{ $xr.spec.values | mustToJson }}
+                {{- with $patches }}
+                patchesFrom: {{ . | mustToJson }}
+                {{- end }}

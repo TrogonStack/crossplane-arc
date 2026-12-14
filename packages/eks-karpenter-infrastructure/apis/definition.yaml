@@ -1,0 +1,134 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: ekskarpenterinfrastructures.arc.trogonstack.github.io
+spec:
+  group: arc.trogonstack.github.io
+  names:
+    kind: EKSKarpenterInfrastructure
+    plural: ekskarpenterinfrastructures
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [providerConfigRef, accountId, region, clusterName, controller, node, interruptions]
+              x-kubernetes-validations:
+                - rule: self.controller.roleName.lowerAscii() != self.node.roleName.lowerAscii()
+                  message: Controller and node roles must be different.
+                - rule: self.controller.mode == 'Managed' || self.node.mode == 'Managed' || self.interruptions.mode == 'Managed' || self.controller.managePodIdentity || self.node.manageAccessEntry
+                  message: Omit this request when all AWS resources are external.
+              properties:
+                providerConfigRef:
+                  type: object
+                  required: [kind, name]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [ProviderConfig, ClusterProviderConfig]
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The AWS provider is immutable.
+                accountId:
+                  type: string
+                  pattern: '^[0-9]{12}$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The AWS account is immutable.
+                region:
+                  type: string
+                  pattern: '^(us|af|ap|ca|eu|il|me|mx|sa)-[a-z]+-[0-9]+$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The AWS region is immutable.
+                clusterName:
+                  type: string
+                  maxLength: 100
+                  pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]*$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The target EKS cluster is immutable.
+                controller:
+                  type: object
+                  required: [mode, roleName, namespace, serviceAccountName, managePodIdentity]
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The controller identity and ownership are immutable.
+                  properties:
+                    mode:
+                      type: string
+                      enum: [Managed, Existing]
+                    roleName:
+                      type: string
+                      maxLength: 64
+                      pattern: '^[a-zA-Z0-9+=,.@_-]+$'
+                    namespace:
+                      type: string
+                      maxLength: 63
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                    serviceAccountName:
+                      type: string
+                      maxLength: 253
+                      pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$'
+                      x-kubernetes-validations:
+                        - rule: self != 'default'
+                          message: Use a dedicated Karpenter service account.
+                    managePodIdentity:
+                      type: boolean
+                node:
+                  type: object
+                  required: [mode, roleName, manageAccessEntry]
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The node identity and ownership are immutable.
+                    - rule: "self.mode == 'Managed' || !has(self.attachCniPolicy)"
+                      message: Existing roles must be configured by their owner.
+                  properties:
+                    mode:
+                      type: string
+                      enum: [Managed, Existing]
+                    roleName:
+                      type: string
+                      maxLength: 64
+                      pattern: '^[a-zA-Z0-9+=,.@_-]+$'
+                    manageAccessEntry:
+                      type: boolean
+                    attachCniPolicy:
+                      type: boolean
+                      description: Grant IPv4 VPC CNI permissions only when the CNI lacks a dedicated identity.
+                interruptions:
+                  type: object
+                  required: [mode]
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The interruption queue and its ownership are immutable.
+                    - rule: "(self.mode != 'Disabled') == has(self.queueName)"
+                      message: Specify a queue name only for Managed or Existing interruptions.
+                  properties:
+                    mode:
+                      type: string
+                      enum: [Managed, Existing, Disabled]
+                    queueName:
+                      type: string
+                      maxLength: 80
+                      pattern: '^[a-zA-Z0-9_-]+$'
+            status:
+              type: object
+              properties:
+                controllerRoleArn:
+                  type: string
+                nodeRoleArn:
+                  type: string
+                interruptionQueue:
+                  type: string

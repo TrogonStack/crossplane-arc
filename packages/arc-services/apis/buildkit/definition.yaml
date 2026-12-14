@@ -1,0 +1,58 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: arcbuildkits.arc.trogonstack.github.io
+spec:
+  group: arc.trogonstack.github.io
+  names:
+    kind: ARCBuildKit
+    plural: arcbuildkits
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: self.metadata.name.size() <= 63 && self.metadata.name.matches('^[a-z][a-z0-9-]*$')
+              message: Use a DNS label starting with a letter for the workload name.
+          properties:
+            spec:
+              type: object
+              required: [hostPath]
+              properties:
+                caConfigMapName:
+                  type: string
+                  description: Same-namespace ConfigMap containing a complete ca-certificates.crt bundle.
+                  minLength: 1
+                nodeSelector:
+                  type: object
+                  additionalProperties:
+                    type: string
+                tolerations:
+                  type: array
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                hostPath:
+                  type: string
+                  description: Dedicated directory on each runner node, with state and run subdirectories.
+                  pattern: '^/(mnt|var/lib)(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The BuildKit data path is immutable.
+                workload:
+                  type: string
+                  default: ci
+                  maxLength: 63
+                  pattern: '^[a-zA-Z0-9]([-a-zA-Z0-9_.]*[a-zA-Z0-9])?$'
+                registryMirror:
+                  type: string
+                  description: Docker Hub pull-through mirror in host:port form over HTTP.
+                  pattern: '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?:[1-9][0-9]{0,4}$'
+                  x-kubernetes-validations:
+                    - rule: int(self.split(':')[1]) <= 65535
+                      message: Mirror port must be a valid TCP port.

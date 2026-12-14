@@ -24,6 +24,33 @@ spec:
               type: object
               required: [providerConfigRef]
               properties:
+                helm:
+                  type: object
+                  description: Helm release recovery and history settings.
+                  properties:
+                    rollbackLimit:
+                      type: integer
+                      minimum: 0
+                      maximum: 2147483647
+                      default: 3
+                      description: Maximum provider rollback attempts, or zero to stop automatic rollback.
+                    waitTimeout:
+                      type: string
+                      pattern: '^[1-9][0-9]{0,3}[smh]$'
+                      default: 5m
+                      description: Helm wait timeout in whole seconds, minutes or hours.
+                    maxHistory:
+                      type: integer
+                      minimum: 0
+                      default: 20
+                      description: Number of revisions to retain, or zero for unlimited history.
+                      x-kubernetes-validations:
+                        - rule: self != 1
+                          message: Keep at least two revisions for rollback, or zero for unlimited history.
+                skipCRDs:
+                  type: boolean
+                  default: false
+                  description: Skip initial CRD installation when a separate owner manages the cluster APIs.
                 providerConfigRef:
                   type: object
                   description: Helm ProviderConfig in this namespace for the target cluster.

@@ -1,0 +1,91 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: ekskarpentercontrollers.arc.trogonstack.github.io
+spec:
+  group: arc.trogonstack.github.io
+  names:
+    kind: EKSKarpenterController
+    plural: ekskarpentercontrollers
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: self.metadata.name.size() <= 53
+              message: The Karpenter name must fit the Helm release name limit of 53 characters.
+          properties:
+            spec:
+              type: object
+              required: [providerConfigRef, values]
+              properties:
+                helm:
+                  type: object
+                  description: Helm release recovery and history settings.
+                  properties:
+                    rollbackLimit:
+                      type: integer
+                      minimum: 0
+                      maximum: 2147483647
+                      default: 3
+                      description: Maximum provider rollback attempts, or zero to stop automatic rollback.
+                    waitTimeout:
+                      type: string
+                      pattern: '^[1-9][0-9]{0,3}[smh]$'
+                      default: 5m
+                      description: Helm wait timeout in whole seconds, minutes or hours.
+                    maxHistory:
+                      type: integer
+                      minimum: 0
+                      default: 20
+                      description: Number of revisions to retain, or zero for unlimited history.
+                      x-kubernetes-validations:
+                        - rule: self != 1
+                          message: Keep at least two revisions for rollback, or zero for unlimited history.
+                skipCRDs:
+                  type: boolean
+                  default: false
+                  description: Skip initial CRD installation when a separate owner manages the cluster APIs.
+                providerConfigRef:
+                  type: object
+                  required: [name]
+                  properties:
+                    name:
+                      type: string
+                      minLength: 1
+                values:
+                  type: object
+                  description: Karpenter controller chart values for an existing EKS control plane.
+                  x-kubernetes-preserve-unknown-fields: true
+                  required: [settings]
+                  properties:
+                    settings:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                      required: [clusterName]
+                      properties:
+                        clusterName:
+                          type: string
+                          maxLength: 100
+                          pattern: '^[A-Za-z0-9][A-Za-z0-9_-]*$'
+                          x-kubernetes-validations:
+                            - rule: self == oldSelf
+                              message: A controller cannot be retargeted to another cluster.
+                    serviceAccount:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                      x-kubernetes-validations:
+                        - rule: "!has(self.name) || self.name != 'default'"
+                          message: Use a dedicated Karpenter service account.
+                        - rule: "!has(self.create) || self.create || (has(self.name) && self.name != '')"
+                          message: Specify the existing service account name.
+                      properties:
+                        create:
+                          type: boolean
+                        name:
+                          type: string

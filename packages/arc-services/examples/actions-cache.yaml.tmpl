@@ -1,0 +1,11 @@
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: ARCActionsCache
+metadata:
+  name: actions-cache
+  namespace: actions-cache
+spec:
+  bucket: example-arc-actions-cache
+  region: us-west-2
+  port: 80
+  storage:
+    size: 5Gi

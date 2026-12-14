@@ -1,0 +1,276 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: arcinstallations.arc.trogonstack.github.io
+spec:
+  group: arc.trogonstack.github.io
+  names:
+    kind: ARCInstallation
+    plural: arcinstallations
+  scope: Cluster
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      additionalPrinterColumns:
+        - name: ReadyComponents
+          type: integer
+          jsonPath: .status.readyComponents
+        - name: TotalComponents
+          type: integer
+          jsonPath: .status.totalComponents
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: self.metadata.name.size() <= 40 && self.metadata.name.matches('^[a-z][a-z0-9-]*$')
+              message: Use a DNS label starting with a letter and at most 40 characters.
+          properties:
+            spec:
+              type: object
+              required: [namespaces, components]
+              x-kubernetes-validations:
+                - rule: "self.components.size() > 0 || (has(self.allowEmptyComponents) && self.allowEmptyComponents)"
+                  message: To retire the final component while keeping the installation, set allowEmptyComponents explicitly.
+                - rule: "!has(self.prometheus) || !has(self.datadog) || self.prometheus.controllerNamespace == self.datadog.controllerNamespace"
+                  message: Both scrapers must use the same controller namespace.
+                - rule: "!has(self.datadog) || !has(self.datadog.pendingRunnerThreshold) || has(self.datadog.alertMessage)"
+                  message: Datadog pending alerts require an alert message.
+                - rule: "!has(self.caBundle) || self.namespaces.exists(n, has(n.trustCA) && n.trustCA)"
+                  message: Select at least one namespace for CA distribution.
+                - rule: "has(self.caBundle) || !self.namespaces.exists(n, has(n.trustCA) && n.trustCA)"
+                  message: trustCA requires a caBundle source.
+              properties:
+                namespaces:
+                  type: array
+                  minItems: 1
+                  maxItems: 32
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
+                  x-kubernetes-validations:
+                    - rule: oldSelf.all(old, old.mode != 'Managed' || self.exists(n, n.name == old.name && n.mode == 'Managed'))
+                      message: Managed namespaces must stay under the same owner.
+                  items:
+                    type: object
+                    required: [name, mode]
+                    x-kubernetes-validations:
+                      - rule: "(self.mode == 'Managed') == has(self.podSecurity)"
+                        message: Set podSecurity only and always for a managed namespace.
+                      - rule: "self.mode == oldSelf.mode"
+                        message: Namespace ownership is immutable.
+                    properties:
+                      name:
+                        type: string
+                        maxLength: 63
+                        pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                      mode:
+                        type: string
+                        enum: [Existing, Managed]
+                      podSecurity:
+                        type: string
+                        enum: [restricted, baseline, privileged]
+                      trustCA:
+                        type: boolean
+                      createHelmProviderConfig:
+                        type: boolean
+                        description: Create an in-cluster ProviderConfig using InjectedIdentity.
+                      network:
+                        type: object
+                        description: Opt into default-deny ingress and egress with DNS and selected exceptions.
+                        properties:
+                          publicEgress:
+                            type: string
+                            enum: [None, HTTPS, All]
+                          httpsCidrs:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                          eksPodIdentity:
+                            type: boolean
+                podSecurityVersion:
+                  type: string
+                  pattern: '^(latest|v1[.][0-9]+)$'
+                  default: latest
+                connections:
+                  type: array
+                  maxItems: 64
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
+                  items:
+                    type: object
+                    required: [name, fromNamespace, toNamespace, toPodLabels, port]
+                    properties:
+                      name:
+                        type: string
+                        maxLength: 48
+                        pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                      fromNamespace:
+                        type: string
+                      toNamespace:
+                        type: string
+                      toPodLabels:
+                        type: object
+                        minProperties: 1
+                        additionalProperties:
+                          type: string
+                      port:
+                        type: integer
+                        minimum: 1
+                        maximum: 65535
+                caBundle:
+                  type: object
+                  description: Public PEM certificate bundle in a source ConfigMap.
+                  required: [namespace, name, key]
+                  properties:
+                    namespace:
+                      type: string
+                      minLength: 1
+                    name:
+                      type: string
+                      minLength: 1
+                    key:
+                      type: string
+                      minLength: 1
+                githubApp:
+                  type: object
+                  required: [namespace, name, secretStoreRef, remoteKey]
+                  properties:
+                    namespace:
+                      type: string
+                      minLength: 1
+                    name:
+                      type: string
+                      minLength: 1
+                    secretStoreRef:
+                      type: object
+                      required: [name, kind]
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                        kind:
+                          type: string
+                          enum: [ClusterSecretStore, SecretStore]
+                    remoteKey:
+                      type: string
+                      minLength: 1
+                      description: Store record containing all three ARC fields, or the raw PEM when identifiers are supplied.
+                    identifiers:
+                      type: object
+                      description: Public GitHub App identifiers when the remote record contains only the private key.
+                      required: [appId, installationId]
+                      properties:
+                        appId:
+                          type: string
+                          pattern: '^[1-9][0-9]*$'
+                        installationId:
+                          type: string
+                          pattern: '^[1-9][0-9]*$'
+                datadog:
+                  type: object
+                  required: [controllerNamespace, agentNamespace, agentLabels]
+                  properties:
+                    controllerNamespace:
+                      type: string
+                      minLength: 1
+                    agentNamespace:
+                      type: string
+                      minLength: 1
+                    agentLabels:
+                      type: object
+                      minProperties: 1
+                      additionalProperties:
+                        type: string
+                    manageAgentEgress:
+                      type: boolean
+                    alertMessage:
+                      type: string
+                      minLength: 1
+                      description: Opt into Datadog Operator monitors with this notification message.
+                    pendingRunnerThreshold:
+                      type: integer
+                      minimum: 0
+                      description: Alert when pending runners exceed this value for ten minutes.
+                prometheus:
+                  type: object
+                  required: [controllerNamespace, agentNamespace, agentLabels]
+                  properties:
+                    controllerNamespace:
+                      type: string
+                      minLength: 1
+                    agentNamespace:
+                      type: string
+                      minLength: 1
+                    agentLabels:
+                      type: object
+                      minProperties: 1
+                      additionalProperties:
+                        type: string
+                    manageAgentEgress:
+                      type: boolean
+                    labels:
+                      type: object
+                      additionalProperties:
+                        type: string
+                      description: Labels used by the Prometheus resource to select monitors and rules.
+                    alerts:
+                      type: boolean
+                      default: false
+                    pendingRunnerThreshold:
+                      type: integer
+                      minimum: 0
+                      default: 0
+                allowEmptyComponents:
+                  type: boolean
+                  default: false
+                components:
+                  type: array
+                  maxItems: 64
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [namespace, name]
+                  items:
+                    type: object
+                    required: [kind, name, namespace, spec]
+                    properties:
+                      kind:
+                        type: string
+                        enum: [ARCController, ARCRunnerScaleSet, ARCRegistryMirror, ARCActionsCache, ARCBuildKit]
+                        x-kubernetes-validations:
+                          - rule: self == oldSelf
+                            message: Use a new component name to change its kind.
+                      name:
+                        type: string
+                        maxLength: 63
+                        pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                      namespace:
+                        type: string
+                        maxLength: 63
+                        pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                      spec:
+                        type: object
+                        minProperties: 1
+                        x-kubernetes-preserve-unknown-fields: true
+            status:
+              type: object
+              properties:
+                readyComponents:
+                  type: integer
+                totalComponents:
+                  type: integer
+                components:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                      namespace:
+                        type: string
+                      kind:
+                        type: string
+                      ready:
+                        type: string
+                      synced:
+                        type: string

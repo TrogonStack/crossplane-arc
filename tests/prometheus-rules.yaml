@@ -1,0 +1,33 @@
+rule_files: [alerts.yaml]
+evaluation_interval: 1m
+tests:
+  - name: An idle pool with a listener stays quiet
+    interval: 1m
+    input_series:
+      - series: 'up{arc_installation="ci"}'
+        values: '1+0x15'
+      - series: 'gha_registered_runners{arc_installation="ci",name="arc-docker"}'
+        values: '0+0x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ARCListenerMissing
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: ARCMetricsUnavailable
+        exp_alerts: []
+  - name: Missing listener and stuck runner provisioning
+    interval: 1m
+    input_series:
+      - series: 'gha_controller_pending_ephemeral_runners{arc_installation="ci"}'
+        values: '5+0x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ARCPendingRunners
+        exp_alerts:
+          - exp_labels: {severity: warning, arc_installation: ci}
+            exp_annotations: {summary: Check runner capacity in ci}
+      - eval_time: 12m
+        alertname: ARCListenerMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, arc_installation: ci, name: arc-docker}
+            exp_annotations: {summary: No listener metrics for arc-docker}

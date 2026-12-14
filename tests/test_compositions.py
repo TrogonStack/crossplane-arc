@@ -1,35 +1,18 @@
 """Render the public examples locally with Crossplane, Docker, Helm and PyYAML."""
 
 import subprocess
+import sys
 import unittest
-from pathlib import Path
 
 import yaml
-
-PACKAGES = Path(__file__).resolve().parents[1] / "packages"
+from render import PACKAGES, render_request
 
 
 def render(package, example, api=""):
     root = PACKAGES / package
-    schemas = root / "apis" / api
-    request = root / "examples" / f"{example}.yaml.tmpl"
-    result = subprocess.check_output(
-        [
-            "crossplane",
-            "composition",
-            "render",
-            request,
-            schemas / "composition.yaml",
-            root / "render/functions.yaml",
-            "--xrd",
-            schemas / "definition.yaml",
-            "--crossplane-version",
-            "v2.5.0",
-        ],
-        text=True,
-    )
-    _, *resources = yaml.safe_load_all(result)
-    return yaml.safe_load(request.read_text()), resources
+    request = yaml.safe_load((root / "examples" / f"{example}.yaml.tmpl").read_text())
+    _, resources = render_request(root, request, api)
+    return request, resources
 
 
 def chart_objects(release):
@@ -55,13 +38,21 @@ def chart_objects(release):
     return [obj for obj in yaml.safe_load_all(result.stdout) if obj]
 
 
+def upgraded_crds(component):
+    result = subprocess.check_output(
+        [sys.executable, PACKAGES.parent / "tools/render_crds.py", component], text=True
+    )
+    return list(yaml.safe_load_all(result))
+
+
 class CompositionTests(unittest.TestCase):
-    def test_arc_package_has_only_helm_and_transform_dependencies(self):
+    def test_arc_package_has_no_cloud_dependencies(self):
         package = yaml.safe_load((PACKAGES / "arc/crossplane.yaml").read_text())
         self.assertCountEqual(
             [dep["package"] for dep in package["spec"]["dependsOn"]],
             [
                 "xpkg.crossplane.io/crossplane-contrib/provider-helm",
+                "xpkg.crossplane.io/crossplane-contrib/function-go-templating",
                 "xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform",
             ],
         )
@@ -84,7 +75,38 @@ class CompositionTests(unittest.TestCase):
             {"kind": "ProviderConfig", **request["spec"]["providerConfigRef"]},
         )
         self.assertTrue(params["skipCreateNamespace"])
+        self.assertEqual(release["spec"]["rollbackLimit"], 3)
+        self.assertEqual(params["waitTimeout"], "5m")
+        self.assertEqual(params["maxHistory"], 20)
         return release
+
+    def test_helm_recovery_overrides_and_separate_crd_owner(self):
+        for package, example, api in [
+            ("arc", "controller", "controller"),
+            ("arc", "runner-scale-set", "runner-scale-set"),
+            ("eks-karpenter", "controller", ""),
+        ]:
+            with self.subTest(package=package, api=api):
+                root = PACKAGES / package
+                request = yaml.safe_load(
+                    (root / "examples" / f"{example}.yaml.tmpl").read_text()
+                )
+                if example == "controller":
+                    request["spec"]["skipCRDs"] = True
+                request["spec"]["helm"] = {
+                    "rollbackLimit": 0,
+                    "waitTimeout": "8m",
+                    "maxHistory": 0,
+                }
+                _, resources = render_request(root, request, api)
+                (release,) = resources
+                self.assertEqual(release["spec"]["rollbackLimit"], 0)
+                params = release["spec"]["forProvider"]
+                self.assertTrue(params["wait"])
+                self.assertTrue(params["skipCRDs"])
+                self.assertEqual(params["waitTimeout"], "8m")
+                self.assertEqual(params["maxHistory"], 0)
+                self.assertEqual(params["values"], request["spec"]["values"])
 
     def test_runner_only_reuses_controller(self):
         release = self.arc_release("runner-scale-set")
@@ -114,6 +136,10 @@ class CompositionTests(unittest.TestCase):
         params = release["spec"]["forProvider"]
         self.assertFalse(params["skipCRDs"])
         resources = chart_objects(release)
+        self.assertEqual(
+            upgraded_crds("arc"),
+            [obj for obj in resources if obj["kind"] == "CustomResourceDefinition"],
+        )
         runner = yaml.safe_load(
             (PACKAGES / "arc/examples/runner-scale-set.yaml.tmpl").read_text()
         )

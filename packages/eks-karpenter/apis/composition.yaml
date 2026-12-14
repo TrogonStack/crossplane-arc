@@ -1,0 +1,87 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: eks-karpenter-controller
+spec:
+  compositeTypeRef:
+    apiVersion: arc.trogonstack.github.io/v1alpha1
+    kind: EKSKarpenterController
+  mode: Pipeline
+  pipeline:
+    - step: render-controller
+      functionRef:
+        name: crossplane-contrib-function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: controller
+            base:
+              apiVersion: helm.m.crossplane.io/v1beta1
+              kind: Release
+              spec:
+                rollbackLimit: 3
+                providerConfigRef:
+                  kind: ProviderConfig
+                forProvider:
+                  chart:
+                    repository: oci://public.ecr.aws/karpenter
+                    name: karpenter
+                    version: "1.14.1"
+                    digest: sha256:91434e00fb102d6ee0d1bd34a4457a32fe01a8fa833fe1a2a37da4f50272079b
+                  skipCreateNamespace: true
+                  skipCRDs: false
+                  wait: true
+                  waitTimeout: 5m
+                  maxHistory: 20
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.name
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.annotations[crossplane.io/external-name]
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.namespace
+                toFieldPath: metadata.namespace
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.namespace
+                toFieldPath: spec.forProvider.namespace
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.providerConfigRef.name
+                toFieldPath: spec.providerConfigRef.name
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.values
+                toFieldPath: spec.forProvider.values
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.skipCRDs
+                toFieldPath: spec.forProvider.skipCRDs
+                policy:
+                  fromFieldPath: Optional
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.helm.rollbackLimit
+                toFieldPath: spec.rollbackLimit
+                policy:
+                  fromFieldPath: Optional
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.helm.waitTimeout
+                toFieldPath: spec.forProvider.waitTimeout
+                policy:
+                  fromFieldPath: Optional
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.helm.maxHistory
+                toFieldPath: spec.forProvider.maxHistory
+                policy:
+                  fromFieldPath: Optional
