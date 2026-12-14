@@ -18,7 +18,7 @@ import yaml
 from render import PACKAGES
 
 from tools import check_install, release
-from tools.release import check_private, exists, local_registry, validate
+from tools.release import exists, local_registry, validate, verify_public
 
 ROOT = PACKAGES.parent
 PREFIX = "trogonstack/crossplane/crossplane-arc"
@@ -112,7 +112,7 @@ class ReleaseTests(unittest.TestCase):
         git("tag", unmerged, "FETCH_HEAD")
         output = repo / "output"
 
-        def resolve(ok, tag=TAG, event="release", sha=revision, **flags):
+        def resolve(ok, tag=TAG, event="push", sha=revision, **flags):
             metadata = {"tag_name": tag, "draft": False, "prerelease": False, **flags}
             output.write_text("")
             result = subprocess.run(
@@ -122,7 +122,7 @@ class ReleaseTests(unittest.TestCase):
                     "PATH": f"{repo}{os.pathsep}{os.environ['PATH']}",
                     "GITHUB_REPOSITORY": "example/repo",
                     "GITHUB_EVENT_NAME": event,
-                    "GITHUB_SHA": sha,
+                    "RELEASE_SHA": sha,
                     "GITHUB_OUTPUT": str(output),
                     "RELEASE_TAG": tag,
                     "RESPONSE": json.dumps(metadata),
@@ -135,7 +135,10 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(output.read_text(), f"revision={revision}\n" if ok else "")
 
         resolve(True)
-        resolve(True, event="workflow_dispatch", sha=REVISION)
+        resolve(True, event="workflow_dispatch", sha="")
+        resolve(True, event="workflow_dispatch")
+        resolve(False, event="workflow_dispatch", sha=REVISION)
+        resolve(False, sha="")
         resolve(False, tag=unmerged, event="workflow_dispatch")
         resolve(False, sha=REVISION)
         resolve(False, tag_name=unmerged)
@@ -215,35 +218,48 @@ class ReleaseTests(unittest.TestCase):
                 path.write_bytes(uploaded)
                 return ""
             if args[:2] == ("crane", "copy"):
-                events.append(args[-1].split("/")[-1])
+                events.append(args[-1])
                 return ""
             if args[:3] == ("crossplane", "xpkg", "build"):
                 self.assertIsNone(uploaded)
             self.assertNotIn("ghcr.io/", str(args))
+            self.assertNotIn("xpkg.upbound.io/", str(args))
             return real_run(*args)
 
         self.enterContext(patch("builtins.print"))
         self.enterContext(patch.object(release, "run", side_effect=invoke))
         self.enterContext(patch.object(release, "remote_digest", return_value=None))
-        self.enterContext(patch.object(release, "check_private"))
-        writes = [f"{name}:{VERSION}" for name in NAMES]
+        verified = self.enterContext(patch.object(release, "verify_public"))
+        writes = [
+            f"{prefix}/{name}:{VERSION}"
+            for prefix in (f"ghcr.io/{PREFIX}", "xpkg.upbound.io/trogonstack")
+            for name in NAMES
+        ]
         for mode in ("upload", "download"):
             with patch.object(
-                release, "exists", side_effect=[False] * 4 + [False, True] * 4
+                release, "exists", side_effect=[False] * 8 + [False, True] * 8
             ):
                 release.publish("ghcr.io", TAG, REVISION, path)
             self.assertEqual(events, [mode, *writes])
+            self.assertEqual([call.args[0] for call in verified.call_args_list], writes)
+            verified.reset_mock()
             events.clear()
             path.unlink()
 
     def test_published_configurations(self):
         self.assertCountEqual(
             crane("catalog", self.registry).splitlines(),
-            [f"{PREFIX}/{name}" for name in NAMES],
+            [
+                f"{prefix}/{name}"
+                for prefix in (PREFIX, "trogonstack")
+                for name in NAMES
+            ],
         )
         for name in NAMES:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 source = ref(self.registry, name)
+                mirror = f"{self.registry}/trogonstack/{name}:{VERSION}"
+                self.assertEqual(crane("digest", mirror), self.expected[name])
                 annotations = json.loads(crane("manifest", source))["annotations"]
                 self.assertEqual(
                     annotations["org.opencontainers.image.source"],
@@ -299,6 +315,28 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(digests(registry), self.expected)
                 self.assertEqual(self.archive.read_bytes(), original)
 
+    def test_private_ghcr_blocks_upbound_until_retry(self):
+        registry = self.enterContext(local_registry())
+        with (
+            patch.object(release, "verify_public", side_effect=RuntimeError("private")),
+            self.assertRaisesRegex(RuntimeError, "private"),
+        ):
+            release.publish(registry, TAG, REVISION, self.archive)
+        self.assertCountEqual(
+            crane("catalog", registry).splitlines(),
+            [f"{PREFIX}/{name}" for name in NAMES],
+        )
+        result = publish(registry, self.archive)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name, digest in self.expected.items():
+            self.assertEqual(
+                crane("digest", f"{registry}/trogonstack/{name}:{VERSION}"), digest
+            )
+
+    def test_anonymous_pull_rejects_a_different_manifest(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected public digest"):
+            verify_public(ref(self.registry, BUNDLE), self.expected["arc"])
+
     def test_modified_archive_is_rejected_before_publication(self):
         registry = self.enterContext(local_registry())
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -313,12 +351,12 @@ class ReleaseTests(unittest.TestCase):
 
     def test_conflict_on_last_package_blocks_every_write(self):
         registry = self.enterContext(local_registry())
-        target = ref(registry, BUNDLE)
+        target = f"{registry}/trogonstack/{BUNDLE}:{VERSION}"
         crane("copy", ref(self.registry, "arc"), target)
         result = publish(registry, self.archive)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(f"Refusing to overwrite existing tag {target}", result.stderr)
-        self.assertEqual(crane("catalog", registry), f"{PREFIX}/{BUNDLE}")
+        self.assertEqual(crane("catalog", registry), f"trogonstack/{BUNDLE}")
         self.assertEqual(crane("digest", target), self.expected["arc"])
 
     def test_version_mismatch_leaves_registry_empty(self):
@@ -362,6 +400,38 @@ class RegistryReleaseTests(unittest.TestCase):
                     task = tasks / step["run"].split(":")[-1]
                     self.assertTrue(task.is_file() and os.access(task, os.X_OK), task)
 
+    def test_upbound_login_is_only_in_the_reusable_publish_job(self):
+        workflows = ROOT / ".github/workflows"
+        release_jobs = yaml.safe_load((workflows / "release-please.yml").read_text())[
+            "jobs"
+        ]
+        call = release_jobs["publish"]
+        self.assertEqual(call["uses"], "./.github/workflows/publish.yaml")
+        workflow = yaml.load(
+            (workflows / "publish.yaml").read_text(), Loader=yaml.BaseLoader
+        )
+        self.assertEqual(set(workflow["on"]), {"pull_request", "workflow_call"})
+        expected = {
+            "UPBOUND_PROJECT_ID",
+            "UPBOUND_WORKLOAD_IDENTITY_PROVIDER",
+            "UPBOUND_ROBOT_ACCESS_ID_SECRET",
+            "UPBOUND_ROBOT_TOKEN_SECRET",
+        }
+        self.assertEqual(set(call["secrets"]), expected)
+        self.assertEqual(set(workflow["on"]["workflow_call"]["secrets"]), expected)
+        self.assertNotIn("UPBOUND_", str(workflow["jobs"]["verify"]))
+        job = workflow["jobs"]["publish"]
+        self.assertIn("github.event_name != 'pull_request'", job["if"])
+        self.assertEqual(job["permissions"]["id-token"], "write")
+        self.assertEqual(
+            [
+                step["with"]["registry"]
+                for step in job["steps"]
+                if step.get("uses", "").startswith("docker/login-action@")
+            ],
+            ["ghcr.io", "xpkg.upbound.io"],
+        )
+
     def test_only_stable_tags_and_known_destinations(self):
         self.assertEqual(validate(TAG, REVISION, "ghcr.io"), VERSION)
         for invalid in INVALID_TAGS:
@@ -374,33 +444,17 @@ class RegistryReleaseTests(unittest.TestCase):
             validate(TAG, REVISION, "registry.example.org")
 
     @patch("tools.release.subprocess.run")
-    def test_require_private_visibility_for_existing_packages(self, command):
-        for visibility in ("public", "internal"):
-            command.return_value = subprocess.CompletedProcess(
-                [], 0, json.dumps({"visibility": visibility})
-            )
-            with self.assertRaisesRegex(ValueError, "non-private"):
-                check_private(BUNDLE, allow_missing=True)
-        command.return_value = subprocess.CompletedProcess(
-            [], 0, json.dumps({"visibility": "private"})
-        )
-        check_private(BUNDLE, allow_missing=False)
-        self.assertEqual(
-            command.call_args.args[0][-1],
-            "orgs/TrogonStack/packages/container/crossplane%2Fcrossplane-arc%2Fcrossplane-arc",
-        )
-        command.return_value = subprocess.CompletedProcess(
-            [], 1, "", "gh: Package not found. (HTTP 404)"
-        )
-        check_private(BUNDLE, allow_missing=True)
-        with self.assertRaises(RuntimeError):
-            check_private(BUNDLE, allow_missing=False)
+    def test_public_pull_uses_no_publisher_credentials(self, command):
+        command.side_effect = subprocess.CalledProcessError(1, ["crane"])
+        with self.assertRaisesRegex(RuntimeError, "Anonymous pull failed"):
+            verify_public("ghcr.io/example/arc:1.0.0", "sha256:" + "1" * 64)
+        env = command.call_args.kwargs["env"]
+        self.assertEqual(set(env), {"PATH", "HOME", "DOCKER_CONFIG"})
+        self.assertEqual(env["DOCKER_CONFIG"], env["HOME"])
 
     @patch("tools.release.subprocess.run")
     def test_permission_and_transport_errors_are_not_missing_tags(self, command):
         for message in ("DENIED: access denied (HTTP 403)", "connection timed out"):
             command.return_value = subprocess.CompletedProcess([], 1, "", message)
-            with self.assertRaises(RuntimeError):
-                check_private(BUNDLE, allow_missing=True)
             with self.assertRaises(RuntimeError):
                 exists("example", "digest")
