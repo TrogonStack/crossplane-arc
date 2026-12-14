@@ -2,6 +2,8 @@
 
 Use [the manifest renderer](../../tools/bootstrap.py) to prepare GitOps inputs for a cluster running Crossplane 2.5 or later. It writes YAML to standard output. It has no cluster client and never pushes a package. Use Python 3.11+, PyYAML and Helm with OCI support. Chart rendering needs access to the public registries.
 
+For clusters using the [bundle Configuration](install-package.md), use the package guide to render only the necessary permissions and configuration. The package manager owns dependencies and APIs.
+
 ## Choose ownership
 
 Start with one of these requests and edit a local copy.

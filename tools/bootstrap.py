@@ -125,6 +125,25 @@ def dependencies(definitions, account, reuse):
             yield obj
 
 
+def helm_runtime(definitions, account, reuse=()):
+    """Configure a new Helm provider installed by package dependency resolution."""
+    for obj in dependencies(definitions, account, reuse):
+        if obj["kind"] == "DeploymentRuntimeConfig":
+            yield obj
+        elif obj["metadata"]["name"] == HELM:
+            yield {
+                "apiVersion": "pkg.crossplane.io/v1beta1",
+                "kind": "ImageConfig",
+                "metadata": {"name": account},
+                "spec": {
+                    "matchImages": [
+                        {"prefix": obj["spec"]["package"].rsplit(":", 1)[0]}
+                    ],
+                    "runtime": {"configRef": {"name": account}},
+                },
+            }
+
+
 def requested_permissions(requests, definitions):
     """Limit the package role templates to operations required by this platform."""
     specs = [x["spec"] for x in requests if x["kind"] == "ARCInstallation"]
@@ -183,22 +202,24 @@ def requested_permissions(requests, definitions):
     return wanted
 
 
-def apis(definitions, requests):
-    permissions = requested_permissions(requests, definitions)
+def permissions(definitions, requests):
+    wanted = requested_permissions(requests, definitions)
     for package in packages(definitions):
         role = package / "setup/rbac.yaml"
         if role.exists():
             for obj in documents(role):
-                if package.name in permissions:
+                if package.name in wanted:
                     for rule in obj["rules"]:
                         rule["resources"] = [
-                            r
-                            for r in rule["resources"]
-                            if r in permissions[package.name]
+                            r for r in rule["resources"] if r in wanted[package.name]
                         ]
                     obj["rules"] = [rule for rule in obj["rules"] if rule["resources"]]
                 if obj["rules"]:
                     yield obj
+
+
+def apis(definitions, requests):
+    yield from permissions(definitions, requests)
     for path in definitions:
         yield from documents(path)
     for path in definitions:
@@ -346,7 +367,16 @@ def access(releases, namespace, account, owner):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "phase", choices=["dependencies", "apis", "crds", "access", "configs"]
+        "phase",
+        choices=[
+            "dependencies",
+            "apis",
+            "permissions",
+            "helm-runtime",
+            "crds",
+            "access",
+            "configs",
+        ],
     )
     parser.add_argument("request", nargs="+", type=Path)
     parser.add_argument("--system-namespace", default="crossplane-system")
@@ -368,6 +398,10 @@ def main():
             output = dependencies(definitions, args.helm_account, args.reuse)
         elif args.phase == "apis":
             output = apis(definitions, requests)
+        elif args.phase == "helm-runtime":
+            output = helm_runtime(definitions, args.helm_account, args.reuse)
+        elif args.phase == "permissions":
+            output = permissions(definitions, requests)
         elif args.phase == "configs":
             output = configs(requests, releases)
         elif args.phase == "crds":

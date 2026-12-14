@@ -14,7 +14,7 @@ Start with the row that describes the target cluster. Each resource has its own 
 
 Use [one ARCInstallation request](../../packages/arc-installation/examples/installation.yaml.tmpl) to group the controller, services and runner pools. Keep the cluster, worker capacity and AWS cache storage independent so they can outlive pools. Skip the individual controller and pool steps below for components in this request.
 
-1. Install the `arc-installation`, `arc` and, for build or cache services, `arc-services` APIs as described below. Review the [installation permissions and ownership rules](../reference/arc-installation.md). Configure the Helm provider's service account before creating any releases.
+1. [Install the Crossplane ARC package](install-package.md) once or select individual APIs as described below. Review the [installation permissions and ownership rules](../reference/arc-installation.md). Configure the Helm provider's service account before creating any releases.
 1. Reuse Karpenter or install [EKSKarpenterController](../reference/docker-and-karpenter.md#karpenter-controller-on-eks) with [existing or managed IAM access and interruption handling](../reference/eks-karpenter-infrastructure.md). Add [dedicated capacity](#add-dedicated-eks-workers-when-needed) only if needed. The example expects workers labeled and tainted for `workload=ci`.
 1. For a new cache bucket, pre-create the cache namespace through the platform, select `mode: Existing` for it and provision [EKSARCActionsCache](../reference/eks-arc-cache.md). Wait for storage and the Pod Identity association before starting the cache. For existing storage, match the bucket, region, service account name and namespace to the current association.
 1. Edit the installation example. Choose namespace ownership, API and endpoint CIDRs, a public CA source, a secret store reference, the GitHub URL and an unused runner label. Set the storage class for each PVC. Remove optional blocks for integrations you do not use, including their associated mounts, network rules and runner settings.
@@ -30,7 +30,7 @@ For an existing cluster, start with Crossplane v2 on that cluster. The examples 
 
 ## Install the selected APIs
 
-For local source, [render the required bootstrap manifests](bootstrap.md) from the requests. The following manual steps also cover packaged distribution.
+The [bundle](install-package.md) installs all portable ARC APIs. Skip the individual ARC packages below when using it. For local source, [render the required bootstrap manifests](bootstrap.md) from the requests.
 
 Install the [arc package](../../packages/arc/crossplane.yaml) for controllers and runner pools. Add [eks-arc-capacity](../../packages/eks-arc-capacity/crossplane.yaml) only to manage Karpenter resources.
 
