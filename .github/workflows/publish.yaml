@@ -1,0 +1,75 @@
+name: Publish Crossplane packages
+
+on:
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to retry (e.g. crossplane-arc@v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  verify:
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.repository == 'TrogonStack/crossplane-arc' &&
+      ((github.event_name == 'release' && !github.event.release.prerelease) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      revision: ${{ steps.resolve.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+
+      - name: Resolve a published stable release on main
+        if: github.event_name != 'pull_request'
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: mise run github:workflows:publish:resolve
+
+      - name: Verify package contents, ownership and publication in a local registry
+        if: github.event_name == 'pull_request'
+        run: mise run github:workflows:publish:verify
+
+  publish:
+    needs: verify
+    if: github.event_name != 'pull_request' && needs.verify.outputs.revision != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: ghcr-arc-${{ github.event.release.tag_name || inputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.revision }}
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: docker/login-action@d0b8297dd55199249f38268efae35fcb03f75aab
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish verified children before the bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.verify.outputs.revision }}
+        run: mise run github:workflows:publish:upload

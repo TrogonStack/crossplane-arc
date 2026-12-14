@@ -3,6 +3,7 @@
 ## How-to guides
 
 - [Install the Crossplane ARC package](how-to/install-package.md)
+- [Publish ARC packages to GHCR](how-to/publish-packages.md)
 - [Bootstrap ARC from source on an existing cluster](how-to/bootstrap.md)
 - [Deploy runner pools with Crossplane](how-to/deploy-with-crossplane.md)
 - [Install ARC with Helm and verify a runner](how-to/install-arc.md)

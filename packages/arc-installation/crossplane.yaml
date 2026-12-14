@@ -9,8 +9,8 @@ spec:
     - apiVersion: pkg.crossplane.io/v1
       kind: Function
       package: xpkg.crossplane.io/crossplane-contrib/function-go-templating
-      version: v0.13.3
+      version: sha256:583ec9f23a14bc4834e4dd4db9ea97fbe92b44828c30f7c79ed6443bca06008b
     - apiVersion: pkg.crossplane.io/v1
       kind: Function
       package: xpkg.crossplane.io/crossplane-contrib/function-sequencer
-      version: v0.6.2
+      version: sha256:438bc21ca2e943f570502318a2e3601ddce2f6aa39ca5c923ce1f2a309f18326

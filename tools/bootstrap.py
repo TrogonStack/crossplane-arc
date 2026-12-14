@@ -86,17 +86,25 @@ def packages(definitions):
 
 
 def dependencies(definitions, account, reuse):
+    versions = documents(PACKAGES / "runtime-versions.yaml")[0]
     pins = {}
     for package in packages(definitions):
         for dep in documents(package / "crossplane.yaml")[0]["spec"]["dependsOn"]:
             name = "-".join(dep["package"].split("/")[-2:])
-            ref = dep["package"] + ":" + dep["version"]
+            metadata = {"name": name}
+            if dep["version"].startswith("sha256:"):
+                ref = f"{dep['package']}@{dep['version']}"
+                if ref not in versions:
+                    raise ValueError(f"No runtime version recorded for {ref}")
+                metadata["labels"] = {"app.kubernetes.io/version": versions[ref]}
+            else:
+                ref = f"{dep['package']}:{dep['version']}"
             if name in pins and pins[name]["spec"]["package"] != ref:
                 raise ValueError(f"Incompatible dependency pins for {name}")
             pins[name] = {
                 "apiVersion": dep["apiVersion"],
                 "kind": dep["kind"],
-                "metadata": {"name": name},
+                "metadata": metadata,
                 "spec": {"package": ref},
             }
     if set(reuse) - pins.keys():
@@ -136,9 +144,7 @@ def helm_runtime(definitions, account, reuse=()):
                 "kind": "ImageConfig",
                 "metadata": {"name": account},
                 "spec": {
-                    "matchImages": [
-                        {"prefix": obj["spec"]["package"].rsplit(":", 1)[0]}
-                    ],
+                    "matchImages": [{"prefix": obj["spec"]["package"].split("@")[0]}],
                     "runtime": {"configRef": {"name": account}},
                 },
             }

@@ -1,0 +1,406 @@
+"""Exercise the publishing command against disposable loopback registries."""
+
+import gzip
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import yaml
+from render import PACKAGES
+
+from tools import check_install, release
+from tools.release import check_private, exists, local_registry, validate
+
+ROOT = PACKAGES.parent
+PREFIX = "trogonstack/crossplane/crossplane-arc"
+BUNDLE = "crossplane-arc"
+CHILDREN = ("arc", "arc-installation", "arc-services")
+NAMES = (*CHILDREN, BUNDLE)
+EXAMPLE = PACKAGES / "crossplane-arc/examples/configuration.yaml.tmpl"
+VERSION = yaml.safe_load(EXAMPLE.read_text())["metadata"]["labels"][
+    "app.kubernetes.io/version"
+]
+TAG = f"{BUNDLE}@v{VERSION}"
+INVALID_TAGS = (
+    "latest",
+    f"v{VERSION}",
+    f"arc@v{VERSION}",
+    f"{BUNDLE}@{VERSION}",
+    f"{BUNDLE}@v1.0",
+    f"{BUNDLE}@v01.0.0",
+    f"{TAG}-rc.1",
+    f"{TAG}+build",
+)
+REVISION = "1a" * 20
+
+
+def crane(*args):
+    return subprocess.check_output(["crane", *args], text=True).strip()
+
+
+def ref(registry, name):
+    return f"{registry}/{PREFIX}/{name}:{VERSION}"
+
+
+def digests(registry):
+    return {name: crane("digest", ref(registry, name)) for name in NAMES}
+
+
+def publish(registry, archive, tag=TAG):
+    return subprocess.run(
+        [
+            sys.executable,
+            "tools/release.py",
+            "--archive",
+            archive,
+            "--registry",
+            registry,
+            "--tag",
+            tag,
+            "--revision",
+            REVISION,
+        ],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+@unittest.skipUnless(shutil.which("crane"), "Install crane for the release tests")
+class ReleaseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.registry = cls.enterClassContext(local_registry())
+        directory = cls.enterClassContext(tempfile.TemporaryDirectory())
+        cls.archive = Path(directory) / "packages.zip"
+        result = publish(cls.registry, cls.archive)
+        if result.returncode:
+            raise AssertionError(result.stderr)
+        cls.expected = digests(cls.registry)
+
+    def test_resolve_requires_a_stable_release_on_main(self):
+        repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        gh = repo / "gh"
+        gh.write_text(
+            "#!/bin/sh\n"
+            '[ "$*" = "api repos/example/repo/releases/tags/$RELEASE_TAG" ] || exit 1\n'
+            'echo "$RESPONSE"\n'
+        )
+        gh.chmod(0o700)
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+        git("init", "-q")
+        git("fetch", "-q", "--no-tags", "--depth=2", ROOT, "HEAD")
+        revision = git("rev-parse", "FETCH_HEAD^")
+        git("update-ref", "refs/remotes/origin/main", revision)
+        for tag in (TAG, *INVALID_TAGS):
+            git("tag", tag, revision)
+        unmerged = f"{BUNDLE}@v999.0.0"
+        git("tag", unmerged, "FETCH_HEAD")
+        output = repo / "output"
+
+        def resolve(ok, tag=TAG, event="release", sha=revision, **flags):
+            metadata = {"tag_name": tag, "draft": False, "prerelease": False, **flags}
+            output.write_text("")
+            result = subprocess.run(
+                [ROOT / ".config/mise/tasks/github/workflows/publish/resolve"],
+                cwd=repo,
+                env={
+                    "PATH": f"{repo}{os.pathsep}{os.environ['PATH']}",
+                    "GITHUB_REPOSITORY": "example/repo",
+                    "GITHUB_EVENT_NAME": event,
+                    "GITHUB_SHA": sha,
+                    "GITHUB_OUTPUT": str(output),
+                    "RELEASE_TAG": tag,
+                    "RESPONSE": json.dumps(metadata),
+                },
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode == 0, ok, result.stderr)
+            self.assertEqual(output.read_text(), f"revision={revision}\n" if ok else "")
+
+        resolve(True)
+        resolve(True, event="workflow_dispatch", sha=REVISION)
+        resolve(False, tag=unmerged, event="workflow_dispatch")
+        resolve(False, sha=REVISION)
+        resolve(False, tag_name=unmerged)
+        resolve(False, draft=True)
+        resolve(False, prerelease=True)
+        for invalid in INVALID_TAGS:
+            with self.subTest(tag=invalid):
+                resolve(False, tag=invalid)
+
+    def test_release_archive_pins_the_installation(self):
+        with ZipFile(self.archive) as archive:
+            self.assertCountEqual(
+                archive.namelist(),
+                [
+                    "release.json",
+                    "configuration.yaml",
+                    *(f"{name}.xpkg" for name in NAMES),
+                ],
+            )
+            manifest = json.loads(archive.read("release.json"))
+            install = yaml.safe_load(archive.read("configuration.yaml"))
+        targets, _ = check_install.inventory_targets(manifest)
+        self.assertIn(install["spec"]["package"], targets)
+        self.assertEqual(len(targets), 8)
+        self.assertEqual(manifest["version"], VERSION)
+        self.assertEqual(manifest["revision"], REVISION)
+        self.assertEqual(manifest["digests"], self.expected)
+        self.assertEqual(install["kind"], "Configuration")
+        self.assertEqual(
+            install["metadata"]["labels"]["app.kubernetes.io/version"], VERSION
+        )
+        self.assertEqual(
+            install["spec"]["package"],
+            f"ghcr.io/{PREFIX}/{BUNDLE}@{self.expected[BUNDLE]}",
+        )
+
+    def test_github_release_archive_precedes_writes_and_replaces_build_on_retry(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = folder / "packages.zip"
+        events = []
+        uploaded = None
+        real_run = release.run
+
+        def invoke(*args):
+            nonlocal uploaded
+            if args[0] == "git":
+                return REVISION
+            if args[:2] == ("gh", "api"):
+                self.assertEqual(
+                    args[2], f"repos/{release.REPOSITORY}/releases/tags/{TAG}"
+                )
+                assets = []
+                if uploaded:
+                    assets.append(
+                        {
+                            "name": path.name,
+                            "state": "uploaded",
+                            "digest": "sha256:" + hashlib.sha256(uploaded).hexdigest(),
+                        }
+                    )
+                return json.dumps(
+                    {
+                        "tag_name": TAG,
+                        "draft": False,
+                        "prerelease": False,
+                        "assets": assets,
+                    }
+                )
+            if args[:3] == ("gh", "release", "upload"):
+                self.assertEqual(args[3], TAG)
+                events.append("upload")
+                uploaded = path.read_bytes()
+                return ""
+            if args[:3] == ("gh", "release", "download"):
+                self.assertEqual(args[3], TAG)
+                events.append("download")
+                path.write_bytes(uploaded)
+                return ""
+            if args[:2] == ("crane", "copy"):
+                events.append(args[-1].split("/")[-1])
+                return ""
+            if args[:3] == ("crossplane", "xpkg", "build"):
+                self.assertIsNone(uploaded)
+            self.assertNotIn("ghcr.io/", str(args))
+            return real_run(*args)
+
+        self.enterContext(patch("builtins.print"))
+        self.enterContext(patch.object(release, "run", side_effect=invoke))
+        self.enterContext(patch.object(release, "remote_digest", return_value=None))
+        self.enterContext(patch.object(release, "check_private"))
+        writes = [f"{name}:{VERSION}" for name in NAMES]
+        for mode in ("upload", "download"):
+            with patch.object(
+                release, "exists", side_effect=[False] * 4 + [False, True] * 4
+            ):
+                release.publish("ghcr.io", TAG, REVISION, path)
+            self.assertEqual(events, [mode, *writes])
+            events.clear()
+            path.unlink()
+
+    def test_published_configurations(self):
+        self.assertCountEqual(
+            crane("catalog", self.registry).splitlines(),
+            [f"{PREFIX}/{name}" for name in NAMES],
+        )
+        for name in NAMES:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                source = ref(self.registry, name)
+                annotations = json.loads(crane("manifest", source))["annotations"]
+                self.assertEqual(
+                    annotations["org.opencontainers.image.source"],
+                    "https://github.com/TrogonStack/crossplane-arc",
+                )
+                self.assertEqual(
+                    annotations["org.opencontainers.image.revision"], REVISION
+                )
+                self.assertEqual(
+                    annotations["org.opencontainers.image.version"], VERSION
+                )
+                out = Path(directory) / "package.gz"
+                subprocess.run(
+                    ["crossplane", "xpkg", "extract", source, "-o", out], check=True
+                )
+                with gzip.open(out) as stream:
+                    metadata = next(yaml.safe_load_all(stream))
+                self.assertEqual(metadata["kind"], "Configuration")
+                self.assertEqual(metadata["metadata"]["name"], name)
+                deps = metadata["spec"]["dependsOn"]
+                if name == BUNDLE:
+                    self.assertCountEqual(
+                        [(dep["package"], dep["version"]) for dep in deps],
+                        [
+                            (f"ghcr.io/{PREFIX}/{child}", self.expected[child])
+                            for child in CHILDREN
+                        ],
+                    )
+                else:
+                    self.assertTrue(deps)
+                    for dep in deps:
+                        self.assertRegex(dep["version"], r"^sha256:[0-9a-f]{64}$")
+
+    def test_retry_repairs_partial_release_and_preserves_all_digests(self):
+        registry = self.enterContext(local_registry())
+        crane("copy", ref(self.registry, "arc"), ref(registry, "arc"))
+        original = self.archive.read_bytes()
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        guard = Path(directory) / "crossplane"
+        guard.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1 $2" = "xpkg build" ]; then exit 1; fi\n'
+            f'exec {shlex.quote(shutil.which("crossplane"))} "$@"\n'
+        )
+        guard.chmod(0o700)
+        self.enterContext(
+            patch.dict(os.environ, PATH=f"{directory}{os.pathsep}{os.environ['PATH']}")
+        )
+        for attempt in ("partial", "complete"):
+            with self.subTest(attempt=attempt):
+                result = publish(registry, self.archive)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(digests(registry), self.expected)
+                self.assertEqual(self.archive.read_bytes(), original)
+
+    def test_modified_archive_is_rejected_before_publication(self):
+        registry = self.enterContext(local_registry())
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        modified = Path(directory) / "packages.zip"
+        with ZipFile(self.archive) as source, ZipFile(modified, "w") as target:
+            for entry in source.namelist():
+                original = "arc.xpkg" if entry == "arc-services.xpkg" else entry
+                target.writestr(entry, source.read(original))
+        result = publish(registry, modified)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(crane("catalog", registry), "")
+
+    def test_conflict_on_last_package_blocks_every_write(self):
+        registry = self.enterContext(local_registry())
+        target = ref(registry, BUNDLE)
+        crane("copy", ref(self.registry, "arc"), target)
+        result = publish(registry, self.archive)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"Refusing to overwrite existing tag {target}", result.stderr)
+        self.assertEqual(crane("catalog", registry), f"{PREFIX}/{BUNDLE}")
+        self.assertEqual(crane("digest", target), self.expected["arc"])
+
+    def test_version_mismatch_leaves_registry_empty(self):
+        registry = self.enterContext(local_registry())
+        result = publish(registry, self.archive, f"{BUNDLE}@v999.0.0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Release tag must match", result.stderr)
+        self.assertEqual(crane("catalog", registry), "")
+
+
+class RegistryReleaseTests(unittest.TestCase):
+    def test_release_please_matches_the_bundle_and_installation(self):
+        github = ROOT / ".github"
+        config = json.loads((github / "release-please-config.json").read_text())
+        manifest = json.loads((github / "release-please-manifest.json").read_text())
+        self.assertEqual(list(config["packages"]), ["."])
+        package = config["packages"]["."]
+        version = manifest["."]
+        if version == "0.0.0":
+            version = package["initial-version"]
+        self.assertTrue(config["include-component-in-tag"])
+        self.assertTrue(config["include-v-in-tag"])
+        tag = package["component"] + config["tag-separator"] + "v" + version
+        self.assertEqual(validate(tag, REVISION, "ghcr.io"), VERSION)
+        self.assertIn(EXAMPLE.relative_to(ROOT).as_posix(), package["extra-files"])
+        self.assertIn(f'"{VERSION}" # x-release-please-version', EXAMPLE.read_text())
+
+    def test_workflow_runs_executable_mise_tasks(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yaml").read_text())
+        tasks = ROOT / ".config/mise/tasks/github/workflows/publish"
+        for job in workflow["jobs"].values():
+            installed = False
+            for step in job["steps"]:
+                if step.get("uses", "").startswith("jdx/mise-action@"):
+                    installed = True
+                if "run" in step:
+                    self.assertTrue(installed, step["run"])
+                    self.assertRegex(
+                        step["run"], r"^mise run github:workflows:publish:[a-z-]+\Z"
+                    )
+                    task = tasks / step["run"].split(":")[-1]
+                    self.assertTrue(task.is_file() and os.access(task, os.X_OK), task)
+
+    def test_only_stable_tags_and_known_destinations(self):
+        self.assertEqual(validate(TAG, REVISION, "ghcr.io"), VERSION)
+        for invalid in INVALID_TAGS:
+            with (
+                self.subTest(tag=invalid),
+                self.assertRaisesRegex(ValueError, "stable"),
+            ):
+                validate(invalid, REVISION, "ghcr.io")
+        with self.assertRaisesRegex(ValueError, "loopback"):
+            validate(TAG, REVISION, "registry.example.org")
+
+    @patch("tools.release.subprocess.run")
+    def test_require_private_visibility_for_existing_packages(self, command):
+        for visibility in ("public", "internal"):
+            command.return_value = subprocess.CompletedProcess(
+                [], 0, json.dumps({"visibility": visibility})
+            )
+            with self.assertRaisesRegex(ValueError, "non-private"):
+                check_private(BUNDLE, allow_missing=True)
+        command.return_value = subprocess.CompletedProcess(
+            [], 0, json.dumps({"visibility": "private"})
+        )
+        check_private(BUNDLE, allow_missing=False)
+        self.assertEqual(
+            command.call_args.args[0][-1],
+            "orgs/TrogonStack/packages/container/crossplane%2Fcrossplane-arc%2Fcrossplane-arc",
+        )
+        command.return_value = subprocess.CompletedProcess(
+            [], 1, "", "gh: Package not found. (HTTP 404)"
+        )
+        check_private(BUNDLE, allow_missing=True)
+        with self.assertRaises(RuntimeError):
+            check_private(BUNDLE, allow_missing=False)
+
+    @patch("tools.release.subprocess.run")
+    def test_permission_and_transport_errors_are_not_missing_tags(self, command):
+        for message in ("DENIED: access denied (HTTP 403)", "connection timed out"):
+            command.return_value = subprocess.CompletedProcess([], 1, "", message)
+            with self.assertRaises(RuntimeError):
+                check_private(BUNDLE, allow_missing=True)
+            with self.assertRaises(RuntimeError):
+                exists("example", "digest")

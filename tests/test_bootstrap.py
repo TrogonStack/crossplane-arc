@@ -8,6 +8,25 @@ from tools import bootstrap as b
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_portable_runtimes_have_shared_digest_pins_and_version_labels(self):
+        versions = b.documents(b.PACKAGES / "runtime-versions.yaml")[0]
+        definitions = b.PACKAGES.glob("*/apis/**/definition.yaml")
+        packages = list(b.dependencies(definitions, "installer", []))
+        found = {}
+        for package in packages:
+            if package["kind"] == "DeploymentRuntimeConfig":
+                continue
+            ref = package["spec"]["package"]
+            if "/provider-aws-" in ref:
+                self.assertRegex(ref, r":v\d+\.\d+\.\d+$")
+                continue
+            self.assertRegex(ref, r"@sha256:[a-f0-9]{64}$")
+            version = package["metadata"]["labels"]["app.kubernetes.io/version"]
+            self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+            found[ref] = version
+        self.assertEqual(found, versions)
+        self.assertEqual(len(found), 4)
+
     def test_shared_controller_keeps_helm_access_namespaced(self):
         x = example()
         pool = x["spec"]["components"][-1]

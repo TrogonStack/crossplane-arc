@@ -1,8 +1,8 @@
 # Install the Crossplane ARC package
 
-Use the [bundle Configuration](../../packages/crossplane-arc/examples/configuration.yaml.tmpl) once per Crossplane 2.5+ cluster. Then submit an [ARCInstallation](../../packages/arc-installation/examples/shared-controller.yaml.tmpl) for each independently managed installation. The example uses the proposed release tag `v0.1.0`. Confirm the images are available to your cluster before syncing.
+Download the verified release archive, for example `crossplane-arc-v0.1.0.zip`, and verify its SHA-256 against the GitHub release asset digest. Extract `configuration.yaml` and `release.json` together. Use the archived Configuration once per Crossplane 2.5+ cluster, then submit an [ARCInstallation](../../packages/arc-installation/examples/shared-controller.yaml.tmpl) for each independently managed installation.
 
-The [bundle](../../packages/crossplane-arc/crossplane.yaml) declares dependencies on `arc`, `arc-installation` and `arc-services`. Each child owns its [APIs](../reference/configurations.md). Crossplane resolves their shared Helm provider and functions by package source and compatible version. Installing the bundle creates no runners, controllers, caches or AWS resources.
+The [bundle template](../../packages/crossplane-arc/crossplane.yaml.tmpl) declares dependencies on `arc`, `arc-installation` and `arc-services`. Each child owns its [APIs](../reference/configurations.md). The [publisher](publish-packages.md) pins each child by its manifest digest. The archived Configuration references the bundle by digest and records the version in a label. Only the archived file is ready to sync. Installing the bundle creates no runner pools, ARC controllers, caches or AWS resources.
 
 ## Check existing ownership
 
@@ -11,10 +11,10 @@ From the matching source revision, run this read-only check with Python 3.11+, P
 ```sh
 set -o pipefail
 kubectl get configurations.pkg.crossplane.io,providers.pkg.crossplane.io,functions.pkg.crossplane.io,compositeresourcedefinitions.apiextensions.crossplane.io,compositions.apiextensions.crossplane.io -o json |
-  python3 tools/check_install.py
+  python3 tools/check_install.py --release release.json
 ```
 
-Review any conflicts before continuing. The check compares exact image references, expected object names and API owner references. A different version, digest or registry may be compatible but needs review. Functions must have the names used by the Compositions. Keep a single source for each package. Use [ImageConfig](https://docs.crossplane.io/latest/packages/image-configs/) for registry rewrites. Check existing ImageConfigs for overlapping prefixes and confirm the actual runtime identities. The check cannot detect arbitrary renamed mirrors or verify live package health.
+Review any conflicts before continuing. The check compares exact image references, expected object names and API owner references. An existing tag or a different source or digest needs review. A version label cannot satisfy a dependency constraint. Functions must have the names used by the Compositions. Keep a single source for each package. Use [ImageConfig](https://docs.crossplane.io/latest/packages/image-configs/) for registry rewrites. Check existing ImageConfigs for overlapping prefixes and confirm the actual runtime identities. The check cannot detect arbitrary renamed mirrors or verify live package health.
 
 Keep [source bootstrap](bootstrap.md) deployments under their current owner until a deliberate migration. Deleting an XRD can remove its instances. Never sync the source `dependencies` or `apis` output alongside the bundle for the same objects.
 
@@ -33,12 +33,13 @@ Use your edited request path. Sync the reviewed platform configuration first. Pr
 
 ## Install and verify
 
-1. Sync the [bundle Configuration](../../packages/crossplane-arc/examples/configuration.yaml.tmpl) with dependency resolution enabled. Keep its name stable across repeated syncs.
-1. Check package readiness and confirm one active package per source. Wait for the ARC XRDs to become established. For upgrades, review child versions and existing constraints first. The package manager can require explicit dependency upgrades.
+1. Sync the archived `configuration.yaml` with native dependency resolution enabled. Keep its name stable across repeated syncs.
+1. Verify the native package lock against `release.json` and the [runtime inventory](../../packages/runtime-versions.yaml). Confirm one active package per source with the exact expected digest and no extra transitive dependencies. Require Installed and Healthy conditions and successful dependency resolution for every package before adoption. Wait for the ARC XRDs to become established. For upgrades, review child versions and existing constraints first. The package manager can require explicit dependency upgrades.
 1. Render the remaining permissions and namespaced configuration. Pass all requests sharing a permission set together. Replace the account with the actual Helm provider service account and set `--system-namespace` if needed.
 
 ```sh
 kubectl get configurations.pkg.crossplane.io,providers.pkg.crossplane.io,functions.pkg.crossplane.io
+kubectl get locks.pkg.crossplane.io -o yaml
 kubectl get compositeresourcedefinitions.apiextensions.crossplane.io
 python3 tools/bootstrap.py permissions "$request"
 python3 tools/bootstrap.py configs "$request"
@@ -49,18 +50,10 @@ Review and sync only the required grants and missing ProviderConfigs. The `permi
 
 Sync the edited ARCInstallation. Check its component status, listener and [a real workflow job](install-arc.md#verify-docker-on-a-runner). For another runner pool, update the request and relevant grants. Leave the cluster-wide package in place.
 
-## Build the release locally
+## Test package creation locally
 
-Run from the repository root with the Crossplane CLI. This builds the artifacts locally and verifies the extracted contents.
+Run the same verification task as the pull request from the repository root with [mise](https://mise.jdx.dev/). The tests stage and extract the packages in a temporary loopback registry and check that retries reuse the archive without rebuilding. They do not authenticate to GHCR or change a cluster.
 
 ```sh
-mkdir -p dist
-for package in arc arc-installation arc-services crossplane-arc
-do
-  crossplane xpkg build --package-root "packages/$package" \
-    --ignore 'render/*.yaml,setup/*.yaml' --package-file "dist/$package.xpkg" || exit 1
-done
-python3 -B -m unittest discover -s tests -p 'test_umbrella.py'
+mise run github:workflows:publish:verify
 ```
-
-For a release, publish the child artifacts first at the exact references in the bundle metadata, then publish `crossplane-arc.xpkg` at the bundle reference in the install example. Keep the release tags immutable. Local builds do not exercise registry authentication or live dependency resolution.

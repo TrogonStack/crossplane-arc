@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Publish verified ARC packages to GHCR"
+set -euo pipefail
+# shellcheck source=.config/mise/lib/python.sh
+source "$MISE_PROJECT_ROOT/.config/mise/lib/python.sh"
+
+release_python tools/release.py --registry ghcr.io --tag "$RELEASE_TAG" --revision "$REVISION" \
+  --archive "$RUNNER_TEMP/crossplane-arc-${RELEASE_TAG#crossplane-arc@}.zip" |
+  tee -a "$GITHUB_STEP_SUMMARY"
