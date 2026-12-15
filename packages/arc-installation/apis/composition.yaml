@@ -368,7 +368,7 @@ spec:
                     {{- end }}
                     {{- end }}
                     {{- range $s.components }}
-                    {{- if eq .kind "ARCRunnerScaleSet" }}
+                    {{- if eq .kind "ARCRunnerScaleSet" "ARCRunnerPool" }}
                     - alert: ARCListenerMissing
                       expr: 'absent(gha_registered_runners{arc_installation="{{ $id }}",name="{{ .name }}"})'
                       for: 10m
@@ -439,7 +439,8 @@ spec:
             {{ if not $ns }}{{ fail (printf "Undeclared namespace %s" .namespace) }}{{ end }}
             {{ if hasKey .spec "crossplane" }}{{ fail "Composition controls belong to the installation" }}{{ end }}
             {{ $spec := deepCopy .spec }}
-            {{ $pool := eq .kind "ARCRunnerScaleSet" }}
+            {{ $scaleSet := eq .kind "ARCRunnerScaleSet" }}
+            {{ $pool := or $scaleSet (eq .kind "ARCRunnerPool") }}
             {{ $controller := eq .kind "ARCController" }}
             {{ $stage := ternary "pool" "component" $pool }}
             {{ $key := printf "%s-%s.%s" $stage .namespace .name }}
@@ -452,10 +453,24 @@ spec:
             {{ if and (eq $ns.mode "Managed") (or $spec.storage.existingClaim (eq $spec.storage.retentionPolicy "Retain")) }}
             {{ fail "Use an Existing namespace to preserve retained or external claims" }}
             {{ end }}
-            {{ if and (eq $ns.mode "Managed") (ne $ns.podSecurity "privileged") (or (eq .kind "ARCBuildKit") (and $pool (eq $spec.values.containerMode.type "dind"))) }}
+            {{ $dind := or (and $scaleSet (eq $spec.values.containerMode.type "dind")) (and (eq .kind "ARCRunnerPool") (eq $spec.runner.profile "trusted-dind")) }}
+            {{ if and (eq $ns.mode "Managed") (ne $ns.podSecurity "privileged") (or (eq .kind "ARCBuildKit") $dind) }}
             {{ fail "BuildKit and Docker-in-Docker require a privileged namespace" }}
             {{ end }}
-            {{ if $pool }}
+            {{ if eq .kind "ARCRunnerPool" }}
+            {{ if or (hasKey $spec "values") (hasKey $spec "patchesFrom") (hasKey $spec "template") (hasKey $spec "monitoring") }}
+            {{ fail "ARCRunnerPool components cannot set values, patchesFrom, template or installation-managed monitoring" }}
+            {{ end }}
+            {{ with $spec.docker }}
+            {{ if or (hasKey . "args") (hasKey . "command") }}{{ fail "ARCRunnerPool cannot override Docker arguments or commands" }}{{ end }}
+            {{ end }}
+            {{ if or $s.prometheus $s.datadog }}
+            {{ range list $s.prometheus $s.datadog }}
+            {{ if and . (ne $spec.controllerServiceAccount.namespace .controllerNamespace) }}{{ fail "Listener and monitoring namespaces must match" }}{{ end }}
+            {{ end }}
+            {{ $_ := set $spec "monitoring" (dict "installation" $xr.metadata.name "datadog" (hasKey $s "datadog")) }}
+            {{ end }}
+            {{ else if $scaleSet }}
             {{ if ne .name $spec.values.runnerScaleSetName }}{{ fail "runnerScaleSetName must match the pool name" }}{{ end }}
             {{ $pod := $spec.values.template.spec | default dict }}
             {{ range $pod.volumes }}
@@ -470,7 +485,7 @@ spec:
             {{ if and $ns.trustCA (not (or $controller $pool)) }}
             {{ $_ := set $spec "caConfigMapName" "ca-certificates" }}
             {{ end }}
-            {{ if and $s.prometheus (or $controller $pool) }}
+            {{ if and $s.prometheus (or $controller $scaleSet) }}
             {{ $values := $spec.values | default dict }}
             {{ $label := dict "arc.trogonstack.github.io/installation" $xr.metadata.name }}
             {{ if $controller }}
@@ -483,7 +498,7 @@ spec:
             {{ end }}
             {{ $_ := set $spec "values" $values }}
             {{ end }}
-            {{ if and $s.datadog (or $controller $pool) }}
+            {{ if and $s.datadog (or $controller $scaleSet) }}
             {{ $values := $spec.values | default dict }}
             {{ $metrics := list }}
             {{ if $controller }}
@@ -549,4 +564,6 @@ spec:
                 has(n.network) || (has(n.trustCA) && n.trustCA) ||
                 (has(n.createHelmProviderConfig) && n.createHelmProviderConfig))
           - sequence: ["component-.*", "pool-.*"]
-            condition: observed.composite.resource.spec.components.exists(c, c.kind != 'ARCRunnerScaleSet')
+            condition: >-
+              observed.composite.resource.spec.components.exists(c,
+                c.kind != 'ARCRunnerScaleSet' && c.kind != 'ARCRunnerPool')

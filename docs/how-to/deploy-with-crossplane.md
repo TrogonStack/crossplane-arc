@@ -4,10 +4,10 @@ Start with the row that describes the target cluster. Each resource has its own 
 
 | Starting point | Resources to create in order |
 | --- | --- |
-| Existing Kubernetes cluster with ARC and suitable workers | `ARCRunnerScaleSet` |
-| Existing Kubernetes cluster with suitable workers | `ARCController`, `ARCRunnerScaleSet` |
-| Existing EKS with ARC and Karpenter, needs CI workers | `EKSARCCapacity`, `ARCRunnerScaleSet` |
-| Existing EKS with Karpenter, needs ARC and CI workers | `EKSARCCapacity`, `ARCController`, `ARCRunnerScaleSet` |
+| Existing Kubernetes cluster with ARC and suitable workers | `ARCRunnerPool` |
+| Existing Kubernetes cluster with suitable workers | `ARCController`, `ARCRunnerPool` |
+| Existing EKS with ARC and Karpenter, needs CI workers | `EKSARCCapacity`, `ARCRunnerPool` |
+| Existing EKS with Karpenter, needs ARC and CI workers | `EKSARCCapacity`, `ARCController`, `ARCRunnerPool` |
 | New private EKS with dedicated CI workers | `EKSARCCluster` on a management cluster, target bootstrap, then the preceding EKS steps |
 
 ## Manage a complete installation on an existing cluster
@@ -20,7 +20,7 @@ Use [one ARCInstallation request](../../packages/arc-installation/examples/insta
 1. Edit the installation example. Choose namespace ownership, API and endpoint CIDRs, a public CA source, a secret store reference, the GitHub URL and an unused runner label. Set the storage class for each PVC. Remove optional blocks for integrations you do not use, including their associated mounts, network rules and runner settings.
 1. Sync only the selected requests. Verify the managed namespaces, Secret readiness, service deployments, ARC controller, listener and pool. Run a [Docker job](install-arc.md#verify-docker-on-a-runner), check mirror access, repeat a BuildKit build on one node, and save and restore a cache across two jobs. Check the ARC metrics and monitor status in Datadog.
 
-For a shared controller, omit its component and reference its service account in each pool. To reuse an existing builder, mirror or cache server, omit its component and retain the corresponding connection settings. For a pool alone, use [ARCRunnerScaleSet](../../packages/arc/examples/runner-scale-set.yaml.tmpl) directly.
+For a shared controller, omit its component and reference its service account in each pool. To reuse an existing builder, mirror or cache server, omit its component and retain the corresponding connection settings. For a pool alone, use [ARCRunnerPool](../../packages/arc/examples/runner-pool.yaml.tmpl) directly.
 
 ## Prepare the target
 
@@ -61,7 +61,7 @@ spec:
     source: InjectedIdentity
 ```
 
-Grant the Helm provider service account the [permissions for the selected chart](../reference/configurations.md#helm-access). A provider running on a management cluster with `InjectedIdentity` would install the chart on that management cluster.
+Use [namespace-scoped provider access](../reference/runner-pool-rbac.md) for a typed pool. For other releases, grant the Helm provider service account the [permissions for the selected chart](../reference/configurations.md#helm-access). A provider running on a management cluster with `InjectedIdentity` would install the chart on that management cluster.
 
 ## Add dedicated EKS workers when needed
 
@@ -78,9 +78,12 @@ For a new controller, sync the [controller example](../../packages/arc/examples/
 ## Register the pool
 
 1. Have your secret manager deliver the [GitHub App Secret](install-arc.md) to the runner namespace.
-1. Copy the [runner example](../../packages/arc/examples/runner-scale-set.yaml.tmpl). Set the GitHub URL, Secret name, controller service account, runner limits and a unique scale-set name. Use the same name in `metadata.name` and `spec.values.runnerScaleSetName`.
-1. Match `template.spec.nodeSelector` and `tolerations` to your workers. The example targets `workload=ci`. Remove the placement block for unrestricted scheduling or replace it with your cluster's placement policy. Docker-in-Docker requires privileged pod admission and trusted jobs.
-1. Sync the runner request. Verify the Helm release, the `AutoscalingRunnerSet` and its listener. Run the [Docker smoke workflow](install-arc.md#verify-docker-on-a-runner) against the new runner label.
+1. Copy the [restricted pool example](../../packages/arc/examples/runner-pool.yaml.tmpl). Set the controller and GitHub references, approved image digest and capacity ceiling. The resource name becomes the scale set name.
+1. Enforce restricted Pod Security in the runner namespace. For jobs that need Docker, use the [trusted Docker example](../../packages/arc/examples/runner-pool-docker.yaml.tmpl) in a separate privileged namespace. Check [worker, group and image requirements](../reference/runner-pool.md) before enabling it.
+1. Validate your manifest with `kubectl apply --dry-run=server --validate=strict`. Sync the pool and verify the Release is Ready and Synced. Check that the AutoscalingRunnerSet and listener are running.
+1. Route a representative job to the new pool. Check token mounts, network isolation and resource usage. Run the [Docker smoke workflow](install-arc.md#verify-docker-on-a-runner) only on a trusted Docker pool.
+
+Existing [ARCRunnerScaleSet](../../packages/arc/examples/runner-scale-set.yaml.tmpl) requests remain supported for deployments that need raw Helm settings.
 
 For a pool another reconciler already manages, use a [separate canary pool](migrate-arc.md) or arrange an explicit release handoff. A second owner can upgrade or uninstall the same release.
 

@@ -18,6 +18,7 @@ RBAC = "rbac.authorization.k8s.io"
 HELM = "crossplane-contrib-provider-helm"
 CONTROLLERS = {"ARCController": "arc", "EKSKarpenterController": "karpenter"}
 POOL = "ARCRunnerScaleSet"
+TYPED_POOL = "ARCRunnerPool"
 VERBS = ["get", "list", "watch", "create", "update", "patch", "delete"]
 RESOURCES = {
     "Deployment": "deployments",
@@ -73,7 +74,7 @@ def selected(requests):
             if kind not in catalog:
                 raise ValueError(f"Unknown component {kind}")
             selected_apis.add(catalog[kind])
-            if kind in CONTROLLERS or kind == POOL:
+            if kind in CONTROLLERS or kind in (POOL, TYPED_POOL):
                 key = (item["namespace"], item["name"])
                 if key in releases:
                     raise ValueError(f"Duplicate release {key}")
@@ -302,6 +303,11 @@ def rule(group, resource, verbs=VERBS):
 
 def release_permissions(release):
     ns = release["namespace"]
+    if release["kind"] == TYPED_POOL:
+        role, _ = documents(PACKAGES / "arc/setup/runner-pool-rbac.yaml.tmpl")
+        for grant in role["rules"]:
+            yield ns, grant
+        return
     yield ns, rule("", "secrets")
     spec = release["spec"]
     if release["kind"] in CONTROLLERS and not spec.get("skipCRDs"):

@@ -8,6 +8,7 @@ For clusters using the [bundle Configuration](install-package.md), use the packa
 
 Start with one of these requests and edit a local copy.
 
+- [Restricted runner pool](../../packages/arc/examples/runner-pool.yaml.tmpl) uses a shared controller and a dedicated runner namespace. Start here for new pools.
 - [Shared controller](../../packages/arc-installation/examples/shared-controller.yaml.tmpl) adds one pool with a distinct name and a maximum of one runner. The namespace, controller, Secret and worker capacity already exist.
 - [Complete installation](../../packages/arc-installation/examples/installation.yaml.tmpl) creates dedicated namespaces, a controller and services. Replace the example network ranges, certificate source, storage, GitHub settings and monitoring inputs. Remove integrations you do not use. [Installation reference](../reference/arc-installation.md)
 
@@ -18,7 +19,7 @@ Use a distinct owner for each resource. Inventory Helm releases, cluster APIs, s
 Run from the repository root. The example writes only to a new local directory. Substitute your edited request path. Each phase accepts multiple request files and multi-document YAML.
 
 ```sh
-request=packages/arc-installation/examples/shared-controller.yaml.tmpl
+request=packages/arc/examples/runner-pool.yaml.tmpl
 mkdir arc-bootstrap
 for phase in dependencies apis crds configs access
 do
@@ -39,6 +40,8 @@ Keep the platform inputs under a single administrative owner. Include the union 
 When reusing packages, pass `--reuse` for each existing package object name in the dependencies phase. For example, use `--reuse crossplane-contrib-provider-helm`. This also suppresses its runtime configuration. Use `--helm-account` and `--system-namespace` in the access phase to target the actual Helm provider service account. When creating a provider with a custom account, pass the same account to both phases. Use `--owner` for a stable permission set name when combining inputs.
 
 The access phase supports local InjectedIdentity and the chart resources in the examples. Controller installations need cluster-wide rights. Karpenter can manage nodes and evict pods. Use a dedicated provider identity and restrict permission to create Helm releases. The renderer rejects unsupported object kinds and wildcard role grants. Review permissions for custom chart hooks, post-render patches and alternate provider identities separately. Platform-specific scheduling, CA mounts and egress rules for the provider and functions remain part of the platform configuration.
+
+For [typed pools](../reference/runner-pool.md), the access phase emits the [reviewed namespace rules](../reference/runner-pool-rbac.md) for the pinned chart. It grants no patch ConfigMap access.
 
 ## Sync the workloads
 

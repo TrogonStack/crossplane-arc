@@ -236,7 +236,7 @@ spec:
                     properties:
                       kind:
                         type: string
-                        enum: [ARCController, ARCRunnerScaleSet, ARCRegistryMirror, ARCActionsCache, ARCBuildKit]
+                        enum: [ARCController, ARCRunnerPool, ARCRunnerScaleSet, ARCRegistryMirror, ARCActionsCache, ARCBuildKit]
                         x-kubernetes-validations:
                           - rule: self == oldSelf
                             message: Use a new component name to change its kind.

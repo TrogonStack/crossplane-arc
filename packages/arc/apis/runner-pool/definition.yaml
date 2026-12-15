@@ -1,0 +1,174 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: arcrunnerpools.arc.trogonstack.github.io
+spec:
+  group: arc.trogonstack.github.io
+  names:
+    kind: ARCRunnerPool
+    plural: arcrunnerpools
+  scope: Namespaced
+  enforcedCompositionRef:
+    name: arc-runner-pool
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: self.metadata.name.size() <= 45 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
+              message: Use a Helm release name starting with a letter and at most 45 characters.
+            - rule: "!self.metadata.name.matches('^(y|n|yes|no|true|false|on|off|null)$')"
+              message: Choose a release name that remains a string in the upstream chart.
+          properties:
+            spec:
+              type: object
+              required: [providerConfigRef, controllerServiceAccount, github, capacity, runner]
+              x-kubernetes-validations:
+                - rule: "(self.runner.profile == 'trusted-dind') == has(self.docker)"
+                  message: Supply docker only and always for trusted-dind.
+                - rule: "self.runner.profile != 'trusted-dind' || (has(self.github.runnerGroup) && has(self.scheduling) && has(self.scheduling.dedicated))"
+                  message: Trusted Docker requires a dedicated GitHub runner group and dedicated workers.
+                - rule: self.runner.profile == oldSelf.runner.profile
+                  message: Create a separate pool to change the trust profile.
+                - rule: self.github == oldSelf.github && self.controllerServiceAccount == oldSelf.controllerServiceAccount && self.providerConfigRef == oldSelf.providerConfigRef
+                  message: Create a separate pool to change the GitHub, controller or provider identity.
+              properties:
+                providerConfigRef:
+                  type: object
+                  required: [name]
+                  properties:
+                    name: &name
+                      type: string
+                      maxLength: 63
+                      pattern: '^[a-z]([-a-z0-9]*[a-z0-9])?$'
+                      x-kubernetes-validations:
+                        - rule: "!self.matches('^(y|n|yes|no|true|false|on|off|null)$')"
+                          message: Choose a name that remains a string in the upstream chart.
+                controllerServiceAccount:
+                  type: object
+                  required: [name, namespace]
+                  x-kubernetes-validations:
+                    - rule: self.name != 'default'
+                      message: Supply the dedicated ARC controller service account.
+                  properties:
+                    name: *name
+                    namespace: *name
+                github:
+                  type: object
+                  required: [url, secretRef]
+                  x-kubernetes-validations:
+                    - rule: "has(self.runnerGroup) == self.url.matches('^https://github[.]com/[^/]+$')"
+                      message: Specify a group for an organization and omit it for a repository.
+                    - rule: "!has(self.runnerGroup) || !self.runnerGroup.lowerAscii().matches('^(default|y|n|yes|no|true|false|on|off|null)$')"
+                      message: Use a non-default group at an organization URL.
+                  properties:
+                    url:
+                      type: string
+                      maxLength: 160
+                      pattern: '^https://github[.]com/[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?(/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99})?$'
+                    secretRef:
+                      type: object
+                      required: [name]
+                      properties:
+                        name: *name
+                    runnerGroup:
+                      type: string
+                      maxLength: 100
+                      pattern: '^[A-Za-z][A-Za-z0-9_.-]*$'
+                capacity:
+                  type: object
+                  required: [max]
+                  x-kubernetes-validations:
+                    - rule: self.min <= self.max
+                      message: The minimum cannot exceed the maximum.
+                  properties:
+                    min:
+                      type: integer
+                      minimum: 0
+                      default: 0
+                    max:
+                      type: integer
+                      minimum: 0
+                      maximum: 2147483647
+                      description: Set both bounds to zero to drain the pool.
+                runner:
+                  type: object
+                  required: [image]
+                  properties:
+                    profile:
+                      type: string
+                      enum: [restricted, trusted-dind]
+                      default: restricted
+                    image: &image
+                      type: string
+                      maxLength: 512
+                      pattern: '^(?:[a-z0-9.-]+:[0-9]{1,5}/)?[a-z0-9]+(?:[._/-][a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[a-f0-9]{64}$'
+                    size: &size
+                      type: string
+                      enum: [small, medium, large]
+                      default: small
+                    uid:
+                      type: integer
+                      minimum: 1
+                      maximum: 2147483647
+                      default: 1001
+                scheduling:
+                  type: object
+                  required: [dedicated]
+                  properties:
+                    dedicated:
+                      type: object
+                      description: Match a worker label and tolerate the corresponding NoSchedule taint.
+                      required: [key, value]
+                      properties:
+                        key:
+                          type: string
+                          maxLength: 63
+                          pattern: '^[a-z]([-a-z0-9]*[a-z0-9])?$'
+                        value: *name
+                docker:
+                  type: object
+                  required: [image]
+                  properties:
+                    image: *image
+                    size: *size
+                    mirror:
+                      type: object
+                      description: HTTPS registry mirror. The optional ConfigMap must contain ca.crt.
+                      required: [host]
+                      properties:
+                        host:
+                          type: string
+                          maxLength: 253
+                          pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$'
+                        port:
+                          type: integer
+                          minimum: 1
+                          maximum: 65535
+                        caConfigMapRef:
+                          type: object
+                          required: [name]
+                          properties:
+                            name: *name
+                listener:
+                  type: object
+                  required: [caConfigMapRef]
+                  properties:
+                    caConfigMapRef:
+                      type: object
+                      description: Public CA bundle in the listener namespace, under ca-certificates.crt.
+                      required: [name]
+                      properties:
+                        name: *name
+                monitoring:
+                  type: object
+                  required: [installation]
+                  properties:
+                    installation: *name
+                    datadog:
+                      type: boolean
+                      default: false

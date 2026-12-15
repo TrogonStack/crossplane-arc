@@ -1,0 +1,29 @@
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: ARCRunnerPool
+metadata:
+  name: ci-docker
+  namespace: arc-trusted
+spec:
+  providerConfigRef:
+    name: in-cluster
+  controllerServiceAccount:
+    namespace: arc-systems
+    name: arc-gha-rs-controller
+  github:
+    url: https://github.com/example-org
+    secretRef:
+      name: arc-github-app
+    runnerGroup: trusted-builds
+  capacity:
+    min: 0
+    max: 2
+  runner:
+    profile: trusted-dind
+    size: medium
+    image: ghcr.io/actions/actions-runner:2.339.0@sha256:10b27a808cadac719f97ba54e0aad3f97de2809fae33a9d7c0e7173147952359
+  scheduling:
+    dedicated:
+      key: workload
+      value: trusted-ci
+  docker:
+    image: docker:29.8.1-dind@sha256:3f3c01aaaebf7cce837356b688b7c059a4749f10bd7660dec7c58fc454a283f0

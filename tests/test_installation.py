@@ -2,6 +2,7 @@
 
 import json
 import ssl
+import subprocess
 import unittest
 
 import yaml
@@ -26,7 +27,109 @@ def ready(resources):
     return resources
 
 
+def runner_pool_installation(name="runner-pool"):
+    source = PACKAGES / "arc/examples" / f"{name}.yaml.tmpl"
+    pool = yaml.safe_load(source.read_text())
+    component = {"kind": pool["kind"], **pool["metadata"], "spec": pool["spec"]}
+    request = example()
+    request["spec"] = {
+        "namespaces": [{"name": component["namespace"], "mode": "Existing"}],
+        "components": [component],
+    }
+    return request
+
+
 class InstallationTests(unittest.TestCase):
+    def test_runner_pool_waits_for_controller_and_inherits_monitoring(self):
+        request = runner_pool_installation()
+        spec = request["spec"]
+        spec["namespaces"].append({"name": "arc-systems", "mode": "Existing"})
+        spec["namespaces"][0]["createHelmProviderConfig"] = True
+        spec["components"].append(example()["spec"]["components"][0])
+        spec["datadog"] = example()["spec"]["datadog"]
+        spec["prometheus"] = {
+            "controllerNamespace": "arc-systems",
+            "agentNamespace": "monitoring",
+            "agentLabels": {"app": "prometheus"},
+            "alerts": True,
+        }
+        _, initial = render_request(PACKAGE, request)
+        self.assertFalse(any(obj["kind"].startswith("ARC") for obj in initial))
+        provider = next(r for r in initial if r["kind"] == "ProviderConfig")
+        rules = next(r for r in initial if r["kind"] == "PrometheusRule")
+        component = spec["components"][0]
+        self.assertTrue(
+            any(
+                rule["alert"] == "ARCListenerMissing"
+                and f'name="{component["name"]}"' in rule["expr"]
+                for rule in rules["spec"]["groups"][0]["rules"]
+            )
+        )
+        _, services = render_request(PACKAGE, request, observed=ready(initial))
+        self.assertIn("ARCController", [r["kind"] for r in services])
+        self.assertNotIn("ARCRunnerPool", [r["kind"] for r in services])
+        _, pools = render_request(PACKAGE, request, observed=ready(services))
+        pool = next(r for r in pools if r["kind"] == "ARCRunnerPool")
+        self.assertEqual(
+            pool["metadata"]["namespace"], provider["metadata"]["namespace"]
+        )
+        self.assertEqual(
+            pool["spec"]["providerConfigRef"]["name"], provider["metadata"]["name"]
+        )
+        self.assertEqual(
+            pool["spec"],
+            dict(component["spec"], monitoring={"installation": "ci", "datadog": True}),
+        )
+        _, (release,) = render_request(PACKAGES / "arc", pool, "runner-pool")
+        chart = chart_objects(release)
+        scale_set = next(r for r in chart if r["kind"] == "AutoscalingRunnerSet")
+        metadata = scale_set["spec"]["listenerTemplate"]["metadata"]
+        monitor = next(r for r in initial if r["kind"] == "PodMonitor")
+        self.assertEqual(
+            metadata["labels"]["arc.trogonstack.github.io/installation"],
+            monitor["spec"]["selector"]["matchLabels"][
+                "arc.trogonstack.github.io/installation"
+            ],
+        )
+        checks = json.loads(metadata["annotations"]["ad.datadoghq.com/listener.checks"])
+        self.assertIn(
+            "arc_installation:ci", checks["openmetrics"]["instances"][0]["tags"]
+        )
+
+        ready(pools)
+        pool["status"]["conditions"].append({"type": "Synced", "status": "False"})
+        degraded, kept = render_request(PACKAGE, request, observed=pools)
+        self.assertEqual(degraded["status"]["readyComponents"], 1)
+        self.assertIn("ARCRunnerPool", [r["kind"] for r in kept])
+
+    def test_runner_pool_rejects_unmanaged_overrides(self):
+        for override, message in [
+            ({"values": {}}, "values"),
+            ({"patchesFrom": []}, "patchesFrom"),
+            ({"monitoring": {"installation": "other"}}, "monitoring"),
+            ({"docker": {"args": ["--debug"]}}, "Docker arguments"),
+        ]:
+            with self.subTest(override=override):
+                request = runner_pool_installation()
+                request["spec"]["components"][0]["spec"].update(override)
+                with self.assertRaises(subprocess.CalledProcessError) as failure:
+                    render_request(PACKAGE, request)
+                self.assertIn(message, failure.exception.stderr)
+
+    def test_trusted_runner_pool_requires_privileged_managed_namespace(self):
+        request = runner_pool_installation("runner-pool-docker")
+        namespace = request["spec"]["namespaces"][0]
+        namespace.update(mode="Managed", podSecurity="restricted")
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            render_request(PACKAGE, request)
+        self.assertIn("privileged namespace", failure.exception.stderr)
+        namespace["podSecurity"] = "privileged"
+        _, namespaces = render_request(PACKAGE, request)
+        self.assertEqual([r["kind"] for r in namespaces], ["Namespace"])
+        _, items = render_request(PACKAGE, request, observed=ready(namespaces))
+        pool = next(r for r in items if r["kind"] == "ARCRunnerPool")
+        self.assertEqual(pool["spec"], request["spec"]["components"][0]["spec"])
+
     def test_existing_cluster_only_gets_the_requested_pool(self):
         request = example()
         runner = next(

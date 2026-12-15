@@ -7,5 +7,17 @@ spec:
   providerConfigRef:
     name: in-cluster
   values:
+    image:
+      tag: 0.15.1@sha256:4b51a20db717b194e2f3fa96cfe2ddcb21602811f79053c75fd1a383517b9f90
+    resources:
+      requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 32Mi}
+      limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 256Mi}
+    podSecurityContext:
+      runAsNonRoot: true
+      seccompProfile: {type: RuntimeDefault}
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities: {drop: [ALL]}
     serviceAccount:
       name: arc-gha-rs-controller

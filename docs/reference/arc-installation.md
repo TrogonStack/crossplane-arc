@@ -12,13 +12,18 @@ This cluster-scoped API requires Crossplane 2.5 or later. Restrict it to platfor
 | `namespaces[].mode: Managed` | Create a dedicated namespace with `podSecurity` set to `restricted`, `baseline` or `privileged` for enforce, audit and warn. `podSecurityVersion` defaults to `latest`. |
 | `namespaces[].createHelmProviderConfig` | Create an `in-cluster` Helm ProviderConfig using InjectedIdentity. Supply Helm RBAC separately. |
 | `components[]` | Set `kind`, `namespace`, `name` and the child request's `spec`. Names must be unique within each namespace. Declare the namespace first. |
-| `githubApp` | Create one ExternalSecret in a declared namespace. Set the pool's `values.githubConfigSecret` to the same name. |
+| `githubApp` | Create one ExternalSecret in a declared namespace. Use the same name in `github.secretRef.name` for a typed pool or `values.githubConfigSecret` for a legacy scale set. |
 | `caBundle` | Read a public PEM bundle from the named ConfigMap and key on this cluster. Select recipients with `namespaces[].trustCA`. |
 | `datadog` | Configure controller and listener metrics, optional network access and optional monitors. |
 
 Use an unused name for each managed object. An existing namespace can contain independently managed resources. Leave out every component already reconciled elsewhere. Creating a request with the same name can take ownership or cause repeated conflicts. A managed namespace cannot be switched to existing or removed from the list.
 
 **Deleting the installation can delete every managed namespace and all its contents.** Drain runners, remove dependent workloads and preserve data first. Removing a component also removes its managed resources, including service PVCs with the default Delete policy. Keep shared namespaces, AWS storage and cluster controllers on independent lifecycles.
+
+For new pools, select [ARCRunnerPool](runner-pool.md) as the component kind.
+Supply its typed spec without `monitoring`. The installation supplies listener
+monitoring settings. Use a separate privileged namespace for trusted Docker.
+The complete example uses the legacy scale set API for its shared host builder.
 
 ## Creation and readiness
 
