@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.1.0...crossplane-arc@v0.2.0) (2026-12-15)
+
+
+### Features
+
+* default new runner pools to restricted execution ([#11](https://github.com/TrogonStack/crossplane-arc/issues/11)) ([02232a7](https://github.com/TrogonStack/crossplane-arc/commit/02232a7e2249f9b5096d2ca9eb20a85aade8cdd4))
+
 ## 0.1.0 (2026-12-15)
 
 
