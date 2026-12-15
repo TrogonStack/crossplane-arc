@@ -1,0 +1,290 @@
+"""Check Collector ownership, discovery and readiness in ARCInstallation."""
+
+import unittest
+
+import yaml
+from render import render_request
+from test_installation import PACKAGE, example, ready, runner_pool_installation
+
+from tools import bootstrap
+
+CONFIG = PACKAGE / "examples/otel-collector.yaml.tmpl"
+CONTROLLER = "arc-systems"
+INSTALLATION = {"arc.trogonstack.github.io/installation": "ci"}
+EXISTING = {
+    "mode": "Existing",
+    "controllerNamespace": CONTROLLER,
+    "agentNamespace": "telemetry",
+    "agentLabels": {"app": "collector"},
+}
+MANAGED = {
+    "mode": "Managed",
+    "controllerNamespace": CONTROLLER,
+    "endpoint": "collector.example.org:4317",
+}
+
+
+def installation(otel=None, *, isolated=False):
+    request = runner_pool_installation()
+    spec = request["spec"]
+    ns = {"name": CONTROLLER, "mode": "Existing"}
+    if isolated:
+        ns["network"] = {"publicEgress": "None"}
+    spec["namespaces"].append(ns)
+    spec["components"].append(example()["spec"]["components"][0])
+    if otel is not None:
+        spec["opentelemetry"] = otel
+    return request
+
+
+def one(objects, kind):
+    (resource,) = [obj for obj in objects if obj["kind"] == kind]
+    return resource
+
+
+def scrape(receiver):
+    (config,) = receiver["receivers"]["prometheus/arc"]["config"]["scrape_configs"]
+    return config
+
+
+class InstallationTelemetryTests(unittest.TestCase):
+    def test_collection_requires_opt_in(self):
+        for settings in (None, {"mode": "Disabled"}):
+            with self.subTest(settings=settings):
+                request = installation(settings)
+                _, initial = render_request(PACKAGE, request)
+                _, resources = render_request(PACKAGE, request, observed=ready(initial))
+                self.assertCountEqual(
+                    [r["kind"] for r in resources], ["ARCController", "ARCRunnerPool"]
+                )
+                for component in request["spec"]["components"]:
+                    self.assertEqual(
+                        one(resources, component["kind"])["spec"], component["spec"]
+                    )
+
+    def test_existing_collector_stays_independent(self):
+        request = installation(EXISTING, isolated=True)
+        _, initial = render_request(PACKAGE, request)
+        _, components = render_request(PACKAGE, request, observed=ready(initial))
+        _, resources = render_request(PACKAGE, request, observed=ready(components))
+        self.assertCountEqual(
+            [r["kind"] for r in resources if r["kind"] != "NetworkPolicy"],
+            ["ARCController", "ARCRunnerPool"],
+        )
+        self.assertTrue(
+            all(r["metadata"]["namespace"] != "telemetry" for r in resources)
+        )
+        policy = next(
+            r for r in resources if r["metadata"]["name"] == "ci-opentelemetry-scrape"
+        )
+        (source,) = policy["spec"]["ingress"][0]["from"]
+        self.assertEqual(source["podSelector"]["matchLabels"], EXISTING["agentLabels"])
+        self.assertEqual(
+            source["namespaceSelector"]["matchLabels"],
+            {"kubernetes.io/metadata.name": "telemetry"},
+        )
+        self.assertEqual(
+            one(resources, "ARCController")["spec"]["values"]["podLabels"], INSTALLATION
+        )
+        self.assertEqual(
+            one(resources, "ARCRunnerPool")["spec"]["monitoring"],
+            {"installation": "ci"},
+        )
+
+    def test_bootstrap_grants_only_what_the_selected_mode_requires(self):
+        baseline = {"arcrunnerpools", "arccontrollers"}
+        extra = {"deployments", "services", "serviceaccounts", "configmaps"}
+        for settings, expected in [
+            (None, baseline),
+            ({"mode": "Disabled"}, baseline),
+            (EXISTING, baseline),
+            (dict(EXISTING, manageAgentEgress=True), baseline | {"networkpolicies"}),
+            (MANAGED, baseline | extra),
+        ]:
+            with self.subTest(settings=settings):
+                requests = [installation(settings)]
+                definitions, _ = bootstrap.selected(requests)
+                rules = [
+                    rule
+                    for role in bootstrap.permissions(definitions, requests)
+                    for rule in role["rules"]
+                ]
+                self.assertEqual(
+                    {r for rule in rules for r in rule["resources"]}, expected
+                )
+                self.assertFalse(any("*" in rule["verbs"] for rule in rules))
+
+    def test_managed_collector_is_tokenless_and_scoped_to_arc_targets(self):
+        request = installation(MANAGED)
+        _, initial = render_request(PACKAGE, request)
+        _, resources = render_request(PACKAGE, request, observed=ready(initial))
+        owned = ["ServiceAccount", "Deployment", "Service", "ConfigMap"]
+        self.assertCountEqual(
+            [r["kind"] for r in resources], [*owned, "ARCController", "ARCRunnerPool"]
+        )
+        for kind in owned:
+            metadata = one(resources, kind)["metadata"]
+            self.assertEqual(metadata["name"], "ci-arc-otel")
+            self.assertEqual(metadata["namespace"], CONTROLLER)
+        self.assertFalse(
+            one(resources, "ServiceAccount")["automountServiceAccountToken"]
+        )
+        deployment = one(resources, "Deployment")["spec"]
+        self.assertEqual(deployment["replicas"], 1)
+        self.assertEqual(deployment["strategy"]["type"], "Recreate")
+        pod = deployment["template"]["spec"]
+        self.assertEqual(pod["serviceAccountName"], "ci-arc-otel")
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertTrue(pod["securityContext"]["runAsNonRoot"])
+        self.assertEqual(
+            pod["securityContext"]["seccompProfile"]["type"], "RuntimeDefault"
+        )
+        (container,) = pod["containers"]
+        self.assertRegex(
+            container["image"], r"otel.*contrib:0\.165\.0@sha256:[a-f0-9]{64}$"
+        )
+        security = container["securityContext"]
+        self.assertTrue(security["readOnlyRootFilesystem"])
+        self.assertFalse(security["allowPrivilegeEscalation"])
+        self.assertEqual(security["capabilities"]["drop"], ["ALL"])
+        for key in ("requests", "limits"):
+            self.assertTrue({"cpu", "memory"} <= container["resources"][key].keys())
+
+        service = one(resources, "Service")["spec"]
+        self.assertEqual(service["clusterIP"], "None")
+        self.assertEqual(service["selector"], INSTALLATION)
+        self.assertEqual(service["ports"][0]["port"], 8080)
+        self.assertFalse(
+            service["selector"].items()
+            <= deployment["template"]["metadata"]["labels"].items()
+        )
+        controller = one(resources, "ARCController")["spec"]["values"]
+        self.assertEqual(controller["podLabels"], service["selector"])
+        self.assertEqual(controller["metrics"]["listenerAddr"], ":8080")
+        self.assertEqual(controller["metrics"]["controllerManagerAddr"], ":8080")
+        pool = one(resources, "ARCRunnerPool")
+        _, (release,) = render_request(PACKAGE.parent / "arc", pool, "runner-pool")
+        listener = release["spec"]["forProvider"]["values"]["listenerTemplate"]
+        self.assertEqual(listener["metadata"], {"labels": service["selector"]})
+
+        config = yaml.safe_load(one(resources, "ConfigMap")["data"]["collector.yaml"])
+        reference = yaml.safe_load(CONFIG.read_text())
+        target = scrape(config)
+        self.assertNotIn("kubernetes_sd_configs", target)
+        (dns,) = target["dns_sd_configs"]
+        self.assertEqual(dns["names"], ["ci-arc-otel.arc-systems.svc.cluster.local."])
+        self.assertEqual(dns["type"], "A")
+        self.assertEqual(dns["port"], 8080)
+        self.assertEqual(
+            target["metric_relabel_configs"],
+            scrape(reference)["metric_relabel_configs"],
+        )
+        for name, processor in reference["processors"].items():
+            self.assertEqual(config["processors"][name], processor)
+        pipeline = config["service"]["pipelines"]["metrics/arc"]
+        self.assertEqual(pipeline["receivers"], ["prometheus/arc"])
+        self.assertEqual(
+            pipeline["processors"], ["memory_limiter", "filter/arc", "transform/arc"]
+        )
+        self.assertEqual(pipeline["exporters"], ["otlp_grpc/arc"])
+        exporter = config["exporters"]["otlp_grpc/arc"]
+        self.assertEqual(exporter["endpoint"], MANAGED["endpoint"])
+        self.assertFalse(exporter.get("tls", {}).get("insecure"))
+        self.assertFalse(exporter.get("tls", {}).get("insecure_skip_verify"))
+
+    def test_managed_collector_uses_cluster_dns_private_ca_and_scoped_policies(self):
+        settings = dict(
+            MANAGED,
+            clusterDomain="k8s.example.org",
+            caConfigMapRef={"name": "gateway-ca"},
+        )
+        request = installation(settings, isolated=True)
+        _, initial = render_request(PACKAGE, request)
+        _, resources = render_request(PACKAGE, request, observed=ready(initial))
+        config = yaml.safe_load(one(resources, "ConfigMap")["data"]["collector.yaml"])
+        (dns,) = scrape(config)["dns_sd_configs"]
+        self.assertEqual(dns["names"], ["ci-arc-otel.arc-systems.svc.k8s.example.org."])
+        template = one(resources, "Deployment")["spec"]["template"]
+        pod = template["spec"]
+        ca = next(v for v in pod["volumes"] if v["configMap"]["name"] == "gateway-ca")
+        mount = next(
+            m for m in pod["containers"][0]["volumeMounts"] if m["name"] == ca["name"]
+        )
+        self.assertTrue(mount["readOnly"])
+        self.assertEqual(
+            config["exporters"]["otlp_grpc/arc"]["tls"]["ca_file"],
+            mount["mountPath"] + "/ca.crt",
+        )
+
+        policies = {
+            p["metadata"]["name"]: p["spec"]
+            for p in resources
+            if p["kind"] == "NetworkPolicy"
+        }
+        target = {"matchLabels": INSTALLATION}
+        agent = {"matchLabels": {"arc.trogonstack.github.io/collector": "ci"}}
+        self.assertTrue(
+            agent["matchLabels"].items() <= template["metadata"]["labels"].items()
+        )
+        ingress = policies["ci-opentelemetry-scrape"]
+        egress = policies["ci-opentelemetry-scraper-egress"]
+        self.assertEqual(ingress["podSelector"], target)
+        self.assertEqual(egress["podSelector"], agent)
+        (incoming,) = ingress["ingress"]
+        (outgoing,) = egress["egress"]
+        for rule, key, selector in [
+            (incoming, "from", agent),
+            (outgoing, "to", target),
+        ]:
+            self.assertEqual(rule["ports"], [{"protocol": "TCP", "port": 8080}])
+            (peer,) = rule[key]
+            self.assertEqual(peer["podSelector"], selector)
+            self.assertEqual(
+                peer["namespaceSelector"]["matchLabels"],
+                {"kubernetes.io/metadata.name": CONTROLLER},
+            )
+
+    def test_rollout_gates_installation_readiness_but_allows_runners(self):
+        settings = dict(MANAGED, caConfigMapRef={"name": "gateway-ca"})
+        request = installation(settings)
+        _, initial = render_request(PACKAGE, request)
+        _, observed = render_request(PACKAGE, request, observed=ready(initial))
+        self.assertIn("ARCRunnerPool", [r["kind"] for r in observed])
+        ready(observed)
+        deployment = one(observed, "Deployment")
+        deployment["metadata"]["generation"] = 2
+        healthy = {
+            "observedGeneration": 2,
+            "updatedReplicas": 1,
+            "availableReplicas": 1,
+        }
+
+        def assert_ready(desired, expected):
+            result, kept = render_request(PACKAGE, desired, observed=observed)
+            self.assertIn("ARCRunnerPool", [r["kind"] for r in kept])
+            condition = next(
+                c for c in result["status"]["conditions"] if c["type"] == "Ready"
+            )
+            self.assertEqual(condition["status"], expected)
+
+        for change in (
+            {"observedGeneration": 1},
+            {"updatedReplicas": 0},
+            {"availableReplicas": 0},
+            {},
+        ):
+            with self.subTest(change=change):
+                deployment["status"] = healthy | change
+                assert_ready(request, "False" if change else "True")
+
+        deployment["status"] = healthy
+        for change in (
+            {"endpoint": "gateway.example.org:4317"},
+            {"caConfigMapRef": {"name": "updated-ca"}},
+        ):
+            with self.subTest(change=change):
+                assert_ready(installation(settings | change), "False")
+
+
+if __name__ == "__main__":
+    unittest.main()

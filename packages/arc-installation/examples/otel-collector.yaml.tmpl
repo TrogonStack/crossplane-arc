@@ -87,11 +87,11 @@ processors:
           - set(metric.name, "arc.controller.listener.running") where metric.name == "gha_controller_running_listeners"
 
 exporters:
-  otlp/arc:
+  otlp_grpc/arc:
     endpoint: ${env:ARC_OTLP_ENDPOINT}
 service:
   pipelines:
     metrics/arc:
       receivers: [prometheus/arc]
       processors: [filter/arc, transform/arc]
-      exporters: [otlp/arc]
+      exporters: [otlp_grpc/arc]

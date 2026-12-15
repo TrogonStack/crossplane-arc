@@ -14,6 +14,13 @@ Start with one of these requests and edit a local copy.
 
 Use a distinct owner for each resource. Inventory Helm releases, cluster APIs, service accounts, namespaces, PVCs and AWS identifiers before choosing names. An existing Helm release can be modified or removed by a second reconciler.
 
+For [OpenTelemetry](../reference/arc-telemetry.md), choose which Collector
+will scrape ARC before rendering. The complete example enables Datadog.
+Remove its `datadog` block if you plan to send the same metrics to Datadog
+over OTLP. The shared controller example needs an additional entry in
+`spec.namespaces` with `name: arc-systems` and `mode: Existing` to declare
+the controller namespace for monitoring.
+
 ## Render the platform inputs
 
 Run from the repository root. The example writes only to a new local directory. Substitute your edited request path. Each phase accepts multiple request files and multi-document YAML.
@@ -49,6 +56,12 @@ For [typed pools](../reference/runner-pool.md), the access phase emits the [revi
 1. For new EKS workers, prepare the Karpenter namespace and AWS provider. Include the [infrastructure](../../packages/eks-karpenter-infrastructure/examples/infrastructure.yaml.tmpl), [controller](../../packages/eks-karpenter/examples/controller.yaml.tmpl) and [capacity](../../packages/eks-arc-capacity/examples/capacity.yaml.tmpl) requests in the corresponding platform renders. Sync infrastructure first. Match the service account, queue, cluster and node role across the requests. Wait for the controller and CRDs before creating capacity. Reuse any of these layers independently.
 1. For new cache storage, use [EKSARCActionsCache](../reference/eks-arc-cache.md) and verify the identity association before starting the cache server. Use separate renders per target cluster when AWS requests live on a management cluster.
 1. Sync the edited installation. Check `status.components`, then verify the listener, a real job and the [selected services](../reference/arc-services.md). Inspect [Helm recovery status](../reference/docker-and-karpenter.md#helm-failure-recovery) if a child stalls.
+
+If you enabled OpenTelemetry, verify that the Collector discovers the
+listener. Run a job long enough to span a scrape interval and check
+`cicd.worker.count` in the destination for the expected installation and
+scale set. Confirm that the busy count rises and returns to zero on an
+otherwise idle pool. Check for duplicate series after changing scrapers.
 
 ## Upgrade or retire a pool
 

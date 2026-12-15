@@ -244,7 +244,8 @@ spec:
         inline:
           template: |
             {{ $xr := getCompositeResource . }}
-            {{ $s := $xr.spec }}
+            {{ $s := deepCopy $xr.spec }}
+            {{ if eq $s.opentelemetry.mode "Disabled" }}{{ $_ := unset $s "opentelemetry" }}{{ end }}
             {{ $id := $xr.metadata.name }}
             {{ range $backend := list "datadog" "prometheus" "opentelemetry" }}
             {{ with get $s $backend }}
@@ -256,7 +257,16 @@ spec:
             {{ $ns := dict }}
             {{ range $s.namespaces }}{{ $_ := set $ns .name . }}{{ end }}
             {{ if not (hasKey $ns .controllerNamespace) }}{{ fail "Declare the namespace watched for controller metrics" }}{{ end }}
-            {{ if hasKey (get $ns .controllerNamespace) "network" }}
+            {{ $isolated := hasKey (get $ns .controllerNamespace) "network" }}
+            {{ if eq $backend "opentelemetry" }}
+            {{ $targets = dict "matchLabels" (dict "arc.trogonstack.github.io/installation" $id) }}
+            {{ if eq .mode "Managed" }}
+            {{ $_ := set . "agentNamespace" .controllerNamespace }}
+            {{ $_ := set . "agentLabels" (dict "arc.trogonstack.github.io/collector" $id) }}
+            {{ $_ := set . "manageAgentEgress" $isolated }}
+            {{ end }}
+            {{ end }}
+            {{ if $isolated }}
             ---
             apiVersion: networking.k8s.io/v1
             kind: NetworkPolicy
@@ -411,6 +421,223 @@ spec:
             {{ end }}
             {{ end }}
             {{ end }}
+    - step: configure-collector
+      functionRef:
+        name: crossplane-contrib-function-go-templating
+      input:
+        apiVersion: gotemplating.fn.crossplane.io/v1beta1
+        kind: GoTemplate
+        source: Inline
+        inline:
+          template: |
+            {{ $xr := getCompositeResource . }}
+            {{ $id := $xr.metadata.name }}
+            {{ with $xr.spec.opentelemetry }}
+            {{ if eq .mode "Managed" }}
+            {{ $name := printf "%s-arc-otel" $id }}
+            {{ $labels := dict "arc.trogonstack.github.io/collector" $id }}
+            {{ $config := include "collector-config" (dict "otel" . "name" $name "id" $id) }}
+            {{ $checksum := sha256sum (printf "%s:%s" $config (default "" .caConfigMapRef.name)) }}
+            ---
+            apiVersion: v1
+            kind: ServiceAccount
+            metadata:
+              name: {{ $name }}
+              namespace: {{ .controllerNamespace | quote }}
+              annotations:
+                {{- include "observed" (list $ "collector-account") | nindent 4 }}
+            automountServiceAccountToken: false
+            ---
+            apiVersion: v1
+            kind: Service
+            metadata:
+              name: {{ $name }}
+              namespace: {{ .controllerNamespace | quote }}
+              annotations:
+                {{- include "observed" (list $ "collector-targets") | nindent 4 }}
+            spec:
+              clusterIP: None
+              selector:
+                arc.trogonstack.github.io/installation: {{ $id | quote }}
+              ports:
+                - {name: metrics, protocol: TCP, port: 8080}
+            ---
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: {{ $name }}
+              namespace: {{ .controllerNamespace | quote }}
+              annotations:
+                {{- include "observed" (list $ "collector-config") | nindent 4 }}
+            data:
+              collector.yaml: |-
+                {{- $config | nindent 4 }}
+            {{ $d := getComposedResource $ "collector-deployment" | default dict }}
+            {{ $current := eq (get ($d.spec.template.metadata.annotations | default dict) "checksum/config") $checksum }}
+            {{ $ready := and $current (not (empty $d.metadata.generation)) (eq $d.metadata.generation $d.status.observedGeneration) (eq (int $d.status.updatedReplicas) 1) (eq (int $d.status.availableReplicas) 1) }}
+            ---
+            apiVersion: apps/v1
+            kind: Deployment
+            metadata:
+              name: {{ $name }}
+              namespace: {{ .controllerNamespace | quote }}
+              annotations:
+                {{ setResourceNameAnnotation "collector-deployment" }}
+                gotemplating.fn.crossplane.io/ready: {{ $ready | ternary "True" "False" | quote }}
+            spec:
+              replicas: 1
+              strategy: {type: Recreate}
+              selector:
+                matchLabels: {{ $labels | mustToJson }}
+              template:
+                metadata:
+                  labels: {{ $labels | mustToJson }}
+                  annotations:
+                    checksum/config: {{ $checksum | quote }}
+                spec:
+                  serviceAccountName: {{ $name }}
+                  automountServiceAccountToken: false
+                  enableServiceLinks: false
+                  securityContext:
+                    runAsNonRoot: true
+                    runAsUser: 10001
+                    runAsGroup: 10001
+                    seccompProfile: {type: RuntimeDefault}
+                  containers:
+                    - name: collector
+                      image: otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
+                      args: ["--config=/etc/arc-otel/collector.yaml"]
+                      securityContext:
+                        allowPrivilegeEscalation: false
+                        readOnlyRootFilesystem: true
+                        capabilities: {drop: [ALL]}
+                      resources:
+                        requests: {cpu: 50m, memory: 128Mi, ephemeral-storage: 16Mi}
+                        limits: {cpu: 500m, memory: 256Mi, ephemeral-storage: 64Mi}
+                      readinessProbe:
+                        httpGet: {path: /, port: 13133}
+                      livenessProbe:
+                        httpGet: {path: /, port: 13133}
+                        initialDelaySeconds: 10
+                      volumeMounts:
+                        - {name: config, mountPath: /etc/arc-otel, readOnly: true}
+                        {{- if .caConfigMapRef }}
+                        - {name: ca, mountPath: /etc/arc-ca, readOnly: true}
+                        {{- end }}
+                  volumes:
+                    - name: config
+                      configMap:
+                        name: {{ $name }}
+                    {{- with .caConfigMapRef }}
+                    - name: ca
+                      configMap:
+                        name: {{ .name | quote }}
+                        items: [{key: ca.crt, path: ca.crt}]
+                    {{- end }}
+            {{ end }}
+            {{ end }}
+
+            {{- define "observed" -}}
+            {{ setResourceNameAnnotation (last .) }}
+            gotemplating.fn.crossplane.io/ready: {{ getComposedResource (first .) (last .) | empty | ternary "False" "True" | quote }}
+            {{- end }}
+
+            {{- define "collector-config" -}}
+            extensions:
+              health_check:
+                endpoint: 0.0.0.0:13133
+            receivers:
+              prometheus/arc:
+                trim_metric_suffixes: true
+                config:
+                  scrape_configs:
+                    - job_name: arc
+                      scrape_interval: 30s
+                      dns_sd_configs:
+                        - names: ["{{ .name }}.{{ .otel.controllerNamespace }}.svc.{{ default "cluster.local" .otel.clusterDomain }}."]
+                          type: A
+                          port: 8080
+                          refresh_interval: 30s
+                      relabel_configs:
+                        - target_label: arc_installation
+                          replacement: {{ .id | quote }}
+                      metric_relabel_configs:
+                        - source_labels: [__name__]
+                          action: keep
+                          regex: gha_((idle|busy|registered|desired|max)_runners|(assigned|running)_jobs|(started|completed)_jobs_total|controller_((pending|running|failed|outdated)_ephemeral_runners|running_listeners))
+                        - source_labels: [__name__]
+                          regex: gha_idle_runners
+                          target_label: worker_state
+                          replacement: available
+                        - source_labels: [__name__]
+                          regex: gha_busy_runners
+                          target_label: worker_state
+                          replacement: busy
+
+            processors:
+              filter/arc:
+                error_mode: propagate
+                metrics:
+                  metric:
+                    - 'not IsMatch(metric.name, "^gha_")'
+              transform/arc:
+                error_mode: propagate
+                metric_statements:
+                  - context: datapoint
+                    statements:
+                      - set(datapoint.attributes["cicd.worker.state"], datapoint.attributes["worker_state"]) where datapoint.attributes["worker_state"] != nil
+                      - set(datapoint.attributes["arc.installation.name"], datapoint.attributes["arc_installation"])
+                      - set(datapoint.attributes["arc.scale_set.name"], datapoint.attributes["name"]) where datapoint.attributes["name"] != nil
+                      - set(datapoint.attributes["k8s.namespace.name"], datapoint.attributes["namespace"]) where datapoint.attributes["namespace"] != nil
+                      - set(datapoint.attributes["arc.job.name"], datapoint.attributes["job_name"]) where datapoint.attributes["job_name"] != nil
+                      - set(datapoint.attributes["arc.job.result"], datapoint.attributes["job_result"]) where datapoint.attributes["job_result"] != nil
+                      - set(datapoint.attributes["arc.event.name"], datapoint.attributes["event_name"]) where datapoint.attributes["event_name"] != nil
+                      - set(datapoint.attributes["arc.repository.name"], datapoint.attributes["repository"]) where datapoint.attributes["repository"] != nil
+                      - set(datapoint.attributes["arc.organization.name"], datapoint.attributes["organization"]) where datapoint.attributes["organization"] != nil
+                      - set(datapoint.attributes["arc.enterprise.name"], datapoint.attributes["enterprise"]) where datapoint.attributes["enterprise"] != nil
+                      - keep_keys(datapoint.attributes, ["cicd.worker.state", "arc.installation.name", "arc.scale_set.name", "k8s.namespace.name", "arc.job.name", "arc.job.result", "arc.event.name", "arc.repository.name", "arc.organization.name", "arc.enterprise.name"])
+                      - set(datapoint.value_int, Int(datapoint.value_double)) where IsMatch(metric.name, "^gha_(idle|busy)_runners$$")
+                  - context: metric
+                    statements:
+                      - set(metric.unit, "{worker}") where IsMatch(metric.name, "^gha_.*_runners$$")
+                      - set(metric.unit, "{job}") where IsMatch(metric.name, "^gha_.*_jobs$$")
+                      - set(metric.unit, "{listener}") where metric.name == "gha_controller_running_listeners"
+                      - convert_gauge_to_sum("cumulative", false) where metric.type == METRIC_DATA_TYPE_GAUGE and IsMatch(metric.name, "^gha_") and metric.name != "gha_max_runners"
+                      - set(metric.name, "cicd.worker.count") where IsMatch(metric.name, "^gha_(idle|busy)_runners$$")
+                      - set(metric.description, "The number of workers on the CI/CD system by state.") where metric.name == "cicd.worker.count"
+                      - set(metric.name, "arc.runner.registered") where metric.name == "gha_registered_runners"
+                      - set(metric.name, "arc.runner.desired") where metric.name == "gha_desired_runners"
+                      - set(metric.name, "arc.runner.limit") where metric.name == "gha_max_runners"
+                      - set(metric.name, "arc.job.assigned") where metric.name == "gha_assigned_jobs"
+                      - set(metric.name, "arc.job.running") where metric.name == "gha_running_jobs"
+                      - set(metric.name, "arc.job.starts") where metric.name == "gha_started_jobs"
+                      - set(metric.name, "arc.job.completions") where metric.name == "gha_completed_jobs"
+                      - set(metric.name, "arc.controller.ephemeral_runner.pending") where metric.name == "gha_controller_pending_ephemeral_runners"
+                      - set(metric.name, "arc.controller.ephemeral_runner.running") where metric.name == "gha_controller_running_ephemeral_runners"
+                      - set(metric.name, "arc.controller.ephemeral_runner.failed") where metric.name == "gha_controller_failed_ephemeral_runners"
+                      - set(metric.name, "arc.controller.ephemeral_runner.outdated") where metric.name == "gha_controller_outdated_ephemeral_runners"
+                      - set(metric.name, "arc.controller.listener.running") where metric.name == "gha_controller_running_listeners"
+
+              memory_limiter:
+                check_interval: 1s
+                limit_mib: 192
+                spike_limit_mib: 32
+            exporters:
+              otlp_grpc/arc:
+                endpoint: {{ .otel.endpoint | quote }}
+                tls:
+                  insecure: false
+                  {{- if .otel.caConfigMapRef }}
+                  ca_file: /etc/arc-ca/ca.crt
+                  {{- end }}
+            service:
+              extensions: [health_check]
+              pipelines:
+                metrics/arc:
+                  receivers: [prometheus/arc]
+                  processors: [memory_limiter, filter/arc, transform/arc]
+                  exporters: [otlp_grpc/arc]
+            {{- end }}
     - step: compose-components
       functionRef:
         name: crossplane-contrib-function-go-templating
@@ -421,7 +648,8 @@ spec:
         inline:
           template: |
             {{ $xr := getCompositeResource . }}
-            {{ $s := $xr.spec }}
+            {{ $s := deepCopy $xr.spec }}
+            {{ if eq $s.opentelemetry.mode "Disabled" }}{{ $_ := unset $s "opentelemetry" }}{{ end }}
             {{ $namespaces := dict }}
             {{ range $s.namespaces }}{{ $_ := set $namespaces .name . }}{{ end }}
             {{ $builders := dict }}
@@ -569,7 +797,7 @@ spec:
         kind: Input
         resetCompositeReadiness: true
         rules:
-          - sequence: ["namespace-.*", "(bootstrap|component|pool|alert)-.*"]
+          - sequence: ["namespace-.*", "(bootstrap|component|pool|alert|collector)-.*"]
             condition: observed.composite.resource.spec.namespaces.exists(n, n.mode == 'Managed')
           - sequence: ["bootstrap-.*", "(component|pool)-.*"]
             condition: >-

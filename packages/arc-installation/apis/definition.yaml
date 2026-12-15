@@ -35,7 +35,7 @@ spec:
                   message: To retire the final component while keeping the installation, set allowEmptyComponents explicitly.
                 - rule: "!has(self.prometheus) || !has(self.datadog) || self.prometheus.controllerNamespace == self.datadog.controllerNamespace"
                   message: Both scrapers must use the same controller namespace.
-                - rule: "!has(self.opentelemetry) || ((!has(self.datadog) || self.datadog.controllerNamespace == self.opentelemetry.controllerNamespace) && (!has(self.prometheus) || self.prometheus.controllerNamespace == self.opentelemetry.controllerNamespace))"
+                - rule: "!has(self.opentelemetry) || self.opentelemetry.mode == 'Disabled' || ((!has(self.datadog) || self.datadog.controllerNamespace == self.opentelemetry.controllerNamespace) && (!has(self.prometheus) || self.prometheus.controllerNamespace == self.opentelemetry.controllerNamespace))"
                   message: Scrapers must target the same controller namespace.
                 - rule: "!has(self.datadog) || !has(self.datadog.pendingRunnerThreshold) || has(self.datadog.alertMessage)"
                   message: Datadog pending alerts require an alert message.
@@ -172,14 +172,26 @@ spec:
                           pattern: '^[1-9][0-9]*$'
                 opentelemetry:
                   type: object
-                  required: [controllerNamespace, agentNamespace, agentLabels]
+                  x-kubernetes-validations:
+                    - rule: "(self.mode != 'Disabled') == has(self.controllerNamespace)"
+                      message: Set controllerNamespace only for an enabled Collector.
+                    - rule: "(self.mode == 'Existing') == has(self.agentNamespace) && (self.mode == 'Existing') == has(self.agentLabels) && (self.mode == 'Existing' || !has(self.manageAgentEgress))"
+                      message: Existing requires agentNamespace and agentLabels. Only Existing accepts agent settings.
+                    - rule: "(self.mode == 'Managed') == has(self.endpoint) && (self.mode == 'Managed' || (!has(self.caConfigMapRef) && !has(self.clusterDomain)))"
+                      message: Managed requires a TLS OTLP endpoint. Only Managed accepts exporter and DNS settings.
                   properties:
+                    mode:
+                      type: string
+                      enum: [Disabled, Existing, Managed]
+                      default: Existing
                     controllerNamespace:
                       type: string
-                      minLength: 1
+                      maxLength: 63
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
                     agentNamespace:
                       type: string
-                      minLength: 1
+                      maxLength: 63
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
                     agentLabels:
                       type: object
                       minProperties: 1
@@ -187,6 +199,25 @@ spec:
                         type: string
                     manageAgentEgress:
                       type: boolean
+                    endpoint:
+                      type: string
+                      maxLength: 259
+                      pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*:[1-9][0-9]{0,4}$'
+                      x-kubernetes-validations:
+                        - rule: "self.split(':')[0].size() <= 253 && int(self.split(':')[1]) <= 65535"
+                          message: Use a hostname of at most 253 characters and a port between 1 and 65535.
+                    clusterDomain:
+                      type: string
+                      maxLength: 135
+                      pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$'
+                    caConfigMapRef:
+                      type: object
+                      required: [name]
+                      properties:
+                        name:
+                          type: string
+                          maxLength: 253
+                          pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
                 datadog:
                   type: object
                   required: [controllerNamespace, agentNamespace, agentLabels]

@@ -10,10 +10,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import yaml
-from render import PACKAGES
-
-CONFIG = PACKAGES / "arc-installation/examples/otel-collector.yaml.tmpl"
-
+from render import render_request
+from test_installation import PACKAGE
+from test_managed_otel import CONFIG, MANAGED, installation, one
 
 GAUGES = {
     "gha_busy_runners": 2,
@@ -61,17 +60,21 @@ class MetricsHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"{}")
 
 
-def collect(server, directory):
+def collect(server, directory, config):
     address = f"127.0.0.1:{server.server_port}"
-    config = yaml.safe_load(CONFIG.read_text())
     prometheus = config["receivers"]["prometheus/arc"]["config"]
     (scrape,) = prometheus["scrape_configs"]
-    scrape.pop("kubernetes_sd_configs", None)
-    scrape.pop("relabel_configs", None)
+    fixture = {"targets": [address]}
+    if "dns_sd_configs" in scrape:
+        del scrape["dns_sd_configs"]
+        del config["extensions"], config["service"]["extensions"]
+    else:
+        del scrape["kubernetes_sd_configs"], scrape["relabel_configs"]
+        fixture["labels"] = {"arc_installation": "ci"}
     scrape.update(
         scrape_interval="250ms",
         scrape_timeout="200ms",
-        static_configs=[{"targets": [address], "labels": {"arc_installation": "ci"}}],
+        static_configs=[fixture],
     )
     config["exporters"] = {
         "otlp_http": {
@@ -113,12 +116,26 @@ def collect(server, directory):
     os.getenv("OTELCOL"), "Set OTELCOL to the otelcol-contrib executable"
 )
 class CollectorTests(unittest.TestCase):
-    def test_listener_worker_states_and_job_metrics(self):
+    def test_existing_collector(self):
+        self.assert_metrics(yaml.safe_load(CONFIG.read_text()))
+
+    def test_managed_collector(self):
+        _, resources = render_request(PACKAGE, installation(MANAGED))
+        config = one(resources, "ConfigMap")["data"]["collector.yaml"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "collector.yaml"
+            path.write_text(config)
+            subprocess.run(
+                [os.environ["OTELCOL"], "validate", "--config", path], check=True
+            )
+        self.assert_metrics(yaml.safe_load(config))
+
+    def assert_metrics(self, config):
         with (
             HTTPServer(("127.0.0.1", 0), MetricsHandler) as server,
             tempfile.TemporaryDirectory() as folder,
         ):
-            metrics = collect(server, Path(folder))
+            metrics = collect(server, Path(folder), config)
         workers = {}
         for metric in metrics:
             if metric["name"] != "cicd.worker.count":

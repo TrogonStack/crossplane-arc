@@ -175,6 +175,8 @@ def requested_permissions(requests, definitions):
         if "network" in ns:
             parent.add("networkpolicies")
     for spec in specs:
+        if spec.get("opentelemetry", {}).get("mode") == "Managed":
+            parent.update(["deployments", "configmaps", "serviceaccounts", "services"])
         if "caBundle" in spec:
             parent.add("configmaps")
         if "githubApp" in spec:
@@ -224,6 +226,8 @@ def permissions(definitions, requests):
                     obj["rules"] = [rule for rule in obj["rules"] if rule["resources"]]
                 if obj["rules"]:
                     yield obj
+        if package.name == "arc-installation" and "deployments" in wanted[package.name]:
+            yield from documents(package / "setup/collector-rbac.yaml")
 
 
 def apis(definitions, requests):
