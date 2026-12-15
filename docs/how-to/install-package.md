@@ -20,7 +20,7 @@ Keep [source bootstrap](bootstrap.md) deployments under their current owner unti
 
 ## Prepare platform access
 
-1. For private images, adapt the [registry ImageConfig](../../packages/crossplane-arc/examples/private-registry.yaml.tmpl) to reference an existing registry pull Secret in the Crossplane namespace. Its prefix covers the bundle and all child images. A pull Secret on the root Configuration alone does not cover child lookups.
+1. Public ARC packages require no registry credentials. The Upbound copy of the bundle also resolves its children from GHCR. If your organization uses a private mirror, adapt the [registry ImageConfig](../../packages/crossplane-arc/examples/private-registry.yaml.tmpl) to reference an existing registry pull Secret in the Crossplane namespace. Its prefix covers the bundle and all child images. A pull Secret on the root Configuration alone does not cover child lookups.
 1. Prepare your [shared-controller](../../packages/arc-installation/examples/shared-controller.yaml.tmpl) or [dedicated installation](../../packages/arc-installation/examples/installation.yaml.tmpl) request. For a shared controller, reference its existing service account and an existing GitHub Secret in the runner namespace. Choose an unused release and runner name.
 1. If the Helm provider is already installed, reuse its service account. Skip `helm-runtime`. For a new provider, render and review the optional stable service account configuration before installing the bundle. Its ImageConfig applies to matching provider images across the cluster and takes precedence over a package runtime reference.
 
@@ -52,7 +52,7 @@ Sync the edited ARCInstallation. Check its component status, listener and [a rea
 
 ## Test package creation locally
 
-Run the same verification task as the pull request from the repository root with [mise](https://mise.jdx.dev/). The tests stage and extract the packages in a temporary loopback registry and check that retries reuse the archive without rebuilding. They do not authenticate to GHCR or change a cluster.
+Run the same verification task as the pull request from the repository root with [mise](https://mise.jdx.dev/). The tests stage and extract the packages in a temporary loopback registry and check that retries reuse the archive without rebuilding. They exercise both distribution paths without contacting GHCR, Upbound or a cluster.
 
 ```sh
 mise run github:workflows:publish:verify

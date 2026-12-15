@@ -12,7 +12,6 @@ import time
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import quote
 
 import yaml
 
@@ -195,20 +194,34 @@ def verify_archive(path, digest):
         raise ValueError("Release archive checksum mismatch")
 
 
-def check_private(name, *, allow_missing):
-    package = quote(f"crossplane/crossplane-arc/{name}", safe="")
-    response = subprocess.run(
-        ["gh", "api", f"orgs/TrogonStack/packages/container/{package}"],
-        check=False,
-        text=True,
-        capture_output=True,
-    )
-    if response.returncode:
-        if allow_missing and "(HTTP 404)" in response.stderr:
-            return
-        raise RuntimeError(f"Cannot verify package visibility for {name}")
-    if json.loads(response.stdout)["visibility"] != "private":
-        raise ValueError(f"Refusing to publish to non-private package {name}")
+def verify_public(reference, expected):
+    """Fetch the tag and its layers without either registry login."""
+    with tempfile.TemporaryDirectory() as directory:
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": directory,
+            "DOCKER_CONFIG": directory,
+        }
+        layout = Path(directory) / "image"
+        try:
+            subprocess.run(
+                ["crane", "pull", "--format=oci", reference, layout],
+                check=True,
+                env=env,
+                capture_output=True,
+            )
+        except subprocess.CalledProcessError as error:
+            hint = (
+                " Check all four GHCR packages are public, then retry this release."
+                if reference.startswith("ghcr.io/")
+                else " Check repository visibility and retry this release."
+            )
+            raise RuntimeError(
+                f"Anonymous pull failed for {reference}.{hint}"
+            ) from error
+        manifests = json.loads((layout / "index.json").read_text())["manifests"]
+        if [item["digest"] for item in manifests] != [expected]:
+            raise ValueError(f"Unexpected public digest for {reference}")
 
 
 def remote_digest(reference):
@@ -233,11 +246,13 @@ def exists(reference, expected):
 
 def publish(registry, tag, revision, archive):
     version = validate(tag, revision, registry)
-    targets = {
-        name: f"{registry}/{PREFIX}/{name}:{version}" for name in (*CHILDREN, BUNDLE)
-    }
-    ghcr = registry == "ghcr.io"
-    if ghcr:
+    production = registry == "ghcr.io"
+    upbound = "xpkg.upbound.io" if production else registry
+    destinations = [
+        {name: f"{prefix}/{name}:{version}" for name in (*CHILDREN, BUNDLE)}
+        for prefix in (f"{registry}/{PREFIX}", f"{upbound}/trogonstack")
+    ]
+    if production:
         if run("git", "rev-parse", "HEAD") != revision or archive.exists():
             raise ValueError(
                 "Expected the exact release checkout and an unused archive path"
@@ -257,29 +272,35 @@ def publish(registry, tag, revision, archive):
                 archive,
             )
             verify_archive(archive, digest)
-        elif any(remote_digest(target) for target in targets.values()):
+        elif any(
+            remote_digest(target)
+            for targets in destinations
+            for target in targets.values()
+        ):
             raise ValueError(
                 "Published tags exist without their original release archive"
             )
     with local_registry() as staging, tempfile.TemporaryDirectory() as directory:
         reuse = archive.exists()
         staged = prepare(Path(directory), staging, version, revision, archive)
-        for name, target in targets.items():
-            present = exists(target, staged[name])
-            if ghcr:
-                check_private(name, allow_missing=not present)
-        if ghcr and not reuse:
+        # A conflicting tag in either registry must stop all writes.
+        for targets in destinations:
+            for name, target in targets.items():
+                exists(target, staged[name])
+        if production and not reuse:
             run("gh", "release", "upload", tag, archive, "--repo", REPOSITORY)
             verify_archive(archive, asset_digest(tag, archive.name))
-        for name, target in targets.items():
-            digest = staged[name]
-            if not exists(target, digest):
-                run("crane", "copy", f"{staging}/{PREFIX}/{name}@{digest}", target)
-            if not exists(target, digest):
-                raise RuntimeError(f"Missing package after publication: {target}")
-            if ghcr:
-                check_private(name, allow_missing=False)
-            print(f"{target} verified at {digest}", flush=True)
+        for targets in destinations:
+            for name, target in targets.items():
+                digest = staged[name]
+                if not exists(target, digest):
+                    run("crane", "copy", f"{staging}/{PREFIX}/{name}@{digest}", target)
+                if not exists(target, digest):
+                    raise RuntimeError(f"Missing package after publication: {target}")
+            # Create all GHCR packages before asking for the one-time visibility change.
+            for name, target in targets.items():
+                verify_public(target, staged[name])
+                print(f"{target} publicly verified at {staged[name]}", flush=True)
 
 
 if __name__ == "__main__":

@@ -2,28 +2,36 @@ name: Publish Crossplane packages
 
 on:
   pull_request:
-  release:
-    types: [published]
-  workflow_dispatch:
+  workflow_call:
     inputs:
       tag:
-        description: Existing release tag to retry (e.g. crossplane-arc@v0.1.0)
         required: true
         type: string
+      revision:
+        required: false
+        type: string
+    secrets:
+      UPBOUND_PROJECT_ID:
+        required: true
+      UPBOUND_WORKLOAD_IDENTITY_PROVIDER:
+        required: true
+      UPBOUND_ROBOT_ACCESS_ID_SECRET:
+        required: true
+      UPBOUND_ROBOT_TOKEN_SECRET:
+        required: true
 
 permissions:
   contents: read
 
 env:
-  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  RELEASE_TAG: ${{ inputs.tag }}
 
 jobs:
   verify:
     if: >-
       github.event_name == 'pull_request' ||
-      (github.repository == 'TrogonStack/crossplane-arc' &&
-      ((github.event_name == 'release' && !github.event.release.prerelease) ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')))
+      (github.repository == 'TrogonStack/crossplane-arc' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -40,6 +48,7 @@ jobs:
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ inputs.revision }}
         run: mise run github:workflows:publish:resolve
 
       - name: Verify package contents, ownership and publication in a local registry
@@ -52,11 +61,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
-      group: ghcr-arc-${{ github.event.release.tag_name || inputs.tag }}
+      group: ghcr-arc-${{ inputs.tag }}
       cancel-in-progress: false
     permissions:
       contents: write
       packages: write
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,7 +78,24 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Publish verified children before the bundle
+      - name: Authenticate the publishing workflow
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: ${{ secrets.UPBOUND_PROJECT_ID }}
+          workload_identity_provider: ${{ secrets.UPBOUND_WORKLOAD_IDENTITY_PROVIDER }}
+      - name: Read the Upbound publishing credentials
+        id: robot
+        uses: google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262 # v3.0.0
+        with:
+          secrets: |-
+            access_id:${{ secrets.UPBOUND_ROBOT_ACCESS_ID_SECRET }}
+            token:${{ secrets.UPBOUND_ROBOT_TOKEN_SECRET }}
+      - uses: docker/login-action@d0b8297dd55199249f38268efae35fcb03f75aab
+        with:
+          registry: xpkg.upbound.io
+          username: ${{ steps.robot.outputs.access_id }}
+          password: ${{ steps.robot.outputs.token }}
+      - name: Publish and verify public GHCR and Upbound packages
         env:
           GH_TOKEN: ${{ github.token }}
           REVISION: ${{ needs.verify.outputs.revision }}

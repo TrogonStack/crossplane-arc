@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to retry (leave empty to run Release Please)
+        type: string
+        required: false
 
 permissions: {}
 
@@ -13,12 +18,16 @@ concurrency:
 
 jobs:
   release-please:
-    if: github.repository == 'TrogonStack/crossplane-arc' && github.ref == 'refs/heads/main'
+    if: github.repository == 'TrogonStack/crossplane-arc' && github.ref == 'refs/heads/main' && inputs.tag == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+      revision: ${{ steps.release.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,6 +56,28 @@ jobs:
           permission-issues: write
 
       - name: Create the release pull request or publish its GitHub release
+        id: release
         uses: TrogonStack/github-actions/actions/release-please@ff564582a7aace69d2a6a6dea0cb91e2da158b28 # release-please@v0.5.1
         with:
           token: ${{ steps.releaser.outputs.token }}
+
+  publish:
+    needs: release-please
+    if: >-
+      !cancelled() && github.repository == 'TrogonStack/crossplane-arc' && github.ref == 'refs/heads/main' &&
+      ((needs.release-please.result == 'success' && needs.release-please.outputs.created == 'true' &&
+      needs.release-please.outputs.revision != '') ||
+      (github.event_name == 'workflow_dispatch' && inputs.tag != ''))
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/publish.yaml
+    with:
+      tag: ${{ inputs.tag || needs.release-please.outputs.tag }}
+      revision: ${{ needs.release-please.outputs.revision }}
+    secrets:
+      UPBOUND_PROJECT_ID: ${{ secrets.UPBOUND_PROJECT_ID }}
+      UPBOUND_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.UPBOUND_WORKLOAD_IDENTITY_PROVIDER }}
+      UPBOUND_ROBOT_ACCESS_ID_SECRET: ${{ secrets.UPBOUND_ROBOT_ACCESS_ID_SECRET }}
+      UPBOUND_ROBOT_TOKEN_SECRET: ${{ secrets.UPBOUND_ROBOT_TOKEN_SECRET }}
