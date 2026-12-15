@@ -1,24 +1,44 @@
 # ARC metrics and OpenTelemetry
 
-OpenTelemetry is off by default. Omit `spec.opentelemetry` from
-`ARCInstallation` or set `opentelemetry: {mode: Disabled}` to create no
-OpenTelemetry resources. Datadog and Prometheus Operator settings are
-independent.
+New `ARCInstallation` requests that include a controller or runner pool
+require `spec.opentelemetry`. The default mode is `Managed`. Give it the
+OTLP endpoint of your gateway or backend, or choose a different mode.
+
+| Setting under `spec` | Who scrapes ARC? |
+| --- | --- |
+| `opentelemetry: {endpoint: "collector.example.org:4317"}` | A dedicated Collector created by the installation |
+| `opentelemetry: {mode: Existing}` | A Collector you configure and operate |
+| `opentelemetry: {mode: Disabled}` | No OpenTelemetry scraper from this installation |
+
+To opt out, set `mode: Disabled` as the only field in the block. Datadog
+and Prometheus Operator settings are independent.
+
+Service-only and empty installations can omit the block. Supply it when
+adding the first controller or pool. An older installation that already
+has a controller or pool and no block can keep the block absent on
+updates. It continues without OpenTelemetry. When recreating it, add the
+block explicitly.
 
 ARC exposes metrics in Prometheus format at `/metrics` on port 8080. The
 OpenTelemetry Collector's Prometheus receiver scrapes the controller and
 listeners, then the Collector maps the metrics and exports them over OTLP.
 Neither a Prometheus server nor the OpenTelemetry Operator is required.
 
-| Who scrapes ARC? | Mode | What to supply |
-| --- | --- | --- |
-| A dedicated Collector created by the installation | `Managed` | The OTLP endpoint of an existing gateway or backend |
-| A Collector you already run | `Existing` | Its namespace and pod labels, plus a scrape pipeline in your Collector configuration |
+## Controller namespace
 
-Both modes require a `controllerNamespace` declared in `spec.namespaces`.
-Use only the fields for the selected mode. With `Disabled`, remove all
-other fields from `spec.opentelemetry`. Use the same controller namespace
-for all enabled integrations.
+With collection enabled, the installation infers the controller namespace
+from the components in `spec.components[]`.
+
+| Component | Field on the component |
+| --- | --- |
+| `ARCController` | `namespace` |
+| `ARCRunnerPool` | `spec.controllerServiceAccount.namespace` |
+| `ARCRunnerScaleSet` | `spec.values.controllerServiceAccount.namespace` |
+
+The values must agree with one another and any explicit
+`opentelemetry.controllerNamespace`. Use the same controller namespace for
+all enabled integrations. For `Managed`, declare the inferred namespace in
+`spec.namespaces`. Use namespace mode `Existing` for a shared namespace.
 
 The installation enables metrics on managed controllers and labels managed
 controller and listener pods with `arc.trogonstack.github.io/installation`.
@@ -29,14 +49,14 @@ to label its listener.
 
 ## Managed Collector
 
-Use this mode to send ARC metrics to an existing OTLP gateway without
-changing the gateway's scrape configuration. Add the following under
-`ARCInstallation.spec` and replace the endpoint with your destination.
+The [managed example](../../packages/arc-installation/examples/managed-telemetry.yaml.tmpl)
+pairs a controller and restricted pool with a dedicated Collector.
+To send metrics to a gateway without changing its scrape configuration,
+set `endpoint` under `ARCInstallation.spec.opentelemetry`. You can also
+set `mode: Managed` explicitly.
 
 ```yaml
 opentelemetry:
-  mode: Managed
-  controllerNamespace: arc-systems
   endpoint: collector.example.org:4317
 ```
 
@@ -76,24 +96,35 @@ Check the destination separately to verify delivery.
 
 ## Existing Collector
 
-Use this mode when your Collector will scrape ARC directly. Add the
-following under `ARCInstallation.spec`, matching the Collector's pod labels.
+Use this mode when your Collector will scrape ARC directly. The installation
+leaves its workload, ServiceAccount, Service and configuration under their
+existing owner. A shared controller namespace can stay outside
+`spec.namespaces` if its owner handles network access. When the installation
+manages neither scrape ingress nor scraper egress, this is enough under
+`ARCInstallation.spec`.
 
 ```yaml
 opentelemetry:
   mode: Existing
-  controllerNamespace: arc-systems
+```
+
+If the controller namespace has a `network` block or you specify
+`manageAgentEgress`, supply both `agentNamespace` and `agentLabels` to
+identify the scraper pods.
+
+```yaml
+opentelemetry:
+  mode: Existing
   agentNamespace: telemetry
   agentLabels:
     app: collector
 ```
 
-An existing block without `mode` keeps this behavior. The installation
-leaves the Collector workload, ServiceAccount, Service and configuration
-under their existing owner. It permits scrape ingress in an isolated
-controller namespace. Set `manageAgentEgress: true` only if the Collector
-pods already have egress policies. Their first egress policy would isolate
-them from other destinations.
+Legacy requests with both selectors and no `mode` still use `Existing`.
+The installation permits scrape ingress in an isolated controller
+namespace. Set `manageAgentEgress: true` only if the Collector pods already
+have egress policies. Their first egress policy would isolate them from
+other destinations.
 
 Merge the [ARC pipeline](../../packages/arc-installation/examples/otel-collector.yaml.tmpl)
 into Collector Contrib and grant its ServiceAccount read-only pod discovery

@@ -8,18 +8,21 @@ For clusters using the [bundle Configuration](install-package.md), use the packa
 
 Start with one of these requests and edit a local copy.
 
+- [Controller and restricted pool with OpenTelemetry](../../packages/arc-installation/examples/managed-telemetry.yaml.tmpl) creates a controller, pool and dedicated Collector in existing namespaces. Supply the OTLP endpoint, GitHub repository and Secret reference. Verify the controller name, service account and pool name are unused.
 - [Restricted runner pool](../../packages/arc/examples/runner-pool.yaml.tmpl) uses a shared controller and a dedicated runner namespace. Start here for new pools.
 - [Shared controller](../../packages/arc-installation/examples/shared-controller.yaml.tmpl) adds one pool with a distinct name and a maximum of one runner. The namespace, controller, Secret and worker capacity already exist.
 - [Complete installation](../../packages/arc-installation/examples/installation.yaml.tmpl) creates dedicated namespaces, a controller and services. Replace the example network ranges, certificate source, storage, GitHub settings and monitoring inputs. Remove integrations you do not use. [Installation reference](../reference/arc-installation.md)
 
 Use a distinct owner for each resource. Inventory Helm releases, cluster APIs, service accounts, namespaces, PVCs and AWS identifiers before choosing names. An existing Helm release can be modified or removed by a second reconciler.
 
-For [OpenTelemetry](../reference/arc-telemetry.md), choose which Collector
-will scrape ARC before rendering. The complete example enables Datadog.
-Remove its `datadog` block if you plan to send the same metrics to Datadog
-over OTLP. The shared controller example needs an additional entry in
-`spec.namespaces` with `name: arc-systems` and `mode: Existing` to declare
-the controller namespace for monitoring.
+Choose [OpenTelemetry settings](../reference/arc-telemetry.md) before
+rendering a new `ARCInstallation` with a controller or pool. The shared
+controller and complete examples explicitly opt out with
+`opentelemetry: {mode: Disabled}`. Replace that block with your OTLP endpoint
+for a managed scraper or set `mode: Existing` to configure your own scraper. For a managed scraper with
+the shared controller example, also add `{name: arc-systems, mode: Existing}`
+to `spec.namespaces`. Remove the complete example's `datadog` block if
+you plan to send the same metrics to Datadog over OTLP.
 
 ## Render the platform inputs
 

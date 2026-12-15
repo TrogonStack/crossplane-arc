@@ -14,7 +14,7 @@ This cluster-scoped API requires Crossplane 2.5 or later. Restrict it to platfor
 | `components[]` | Set `kind`, `namespace`, `name` and the child request's `spec`. Names must be unique within each namespace. Declare the namespace first. |
 | `githubApp` | Create one ExternalSecret in a declared namespace. Use the same name in `github.secretRef.name` for a typed pool or `values.githubConfigSecret` for a legacy scale set. |
 | `caBundle` | Read a public PEM bundle from the named ConfigMap and key on this cluster. Select recipients with `namespaces[].trustCA`. |
-| `opentelemetry` | Choose a [managed or existing Collector](arc-telemetry.md) for ARC metrics. Disabled by default. |
+| `opentelemetry` | Required for new installations with a controller or pool. Choose [managed collection, an existing Collector or explicit opt-out](arc-telemetry.md). |
 | `datadog` | Configure controller and listener metrics, optional network access and optional monitors. |
 
 Use an unused name for each managed object. An existing namespace can contain independently managed resources. Leave out every component already reconciled elsewhere. Creating a request with the same name can take ownership or cause repeated conflicts. A managed namespace cannot be switched to existing or removed from the list.
@@ -51,13 +51,16 @@ Provide a complete trust bundle, including required public roots, outside the di
 
 ### OpenTelemetry
 
-Omit `spec.opentelemetry` or set `mode: Disabled` to leave collection off.
-Set `mode: Managed` to deploy a dedicated scraper that sends OTLP to your
-gateway or backend. Only this mode requires the additional
+Set `spec.opentelemetry.endpoint` to your OTLP gRPC destination in
+`host:port` form. The default `Managed` mode infers the controller
+namespace from the controller or pool. Declare that namespace in
+`spec.namespaces`. Managed collection requires the additional
 [Collector role](../../packages/arc-installation/setup/collector-rbac.yaml).
-Set `mode: Existing` to let your own Collector scrape ARC.
-See [Collector settings and the CI/CD metric contract](arc-telemetry.md)
-for examples, network access and switching modes.
+
+To use your own scraper, set `opentelemetry: {mode: Existing}`. To opt out,
+set `opentelemetry: {mode: Disabled}`. Service-only and empty installations
+can omit this block. See [Collector settings and the CI/CD metric contract](arc-telemetry.md)
+for upgrade behavior, network access and switching modes.
 
 ### Datadog
 

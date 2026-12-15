@@ -175,7 +175,8 @@ def requested_permissions(requests, definitions):
         if "network" in ns:
             parent.add("networkpolicies")
     for spec in specs:
-        if spec.get("opentelemetry", {}).get("mode") == "Managed":
+        # Only a managed scraper has an exporter destination, even without mode.
+        if "endpoint" in spec.get("opentelemetry", {}):
             parent.update(["deployments", "configmaps", "serviceaccounts", "services"])
         if "caBundle" in spec:
             parent.add("configmaps")

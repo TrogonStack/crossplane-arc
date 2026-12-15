@@ -246,6 +246,34 @@ spec:
             {{ $xr := getCompositeResource . }}
             {{ $s := deepCopy $xr.spec }}
             {{ if eq $s.opentelemetry.mode "Disabled" }}{{ $_ := unset $s "opentelemetry" }}{{ end }}
+            {{ with $s.opentelemetry }}
+            {{ $otel := . }}
+            {{ $mode := default (ternary "Existing" "Managed" (hasKey . "agentLabels")) .mode }}
+            {{ if and (eq $mode "Managed") (not .endpoint) }}{{ fail "Managed collection requires an OTLP endpoint" }}{{ end }}
+            {{ $namespace := default "" .controllerNamespace }}
+            {{ range $s.components }}
+            {{ $target := "" }}
+            {{ if eq .kind "ARCController" }}
+            {{ $target = .namespace }}
+            {{ else if eq .kind "ARCRunnerPool" }}
+            {{ $target = .spec.controllerServiceAccount.namespace }}
+            {{ else if eq .kind "ARCRunnerScaleSet" }}
+            {{ $target = .spec.values.controllerServiceAccount.namespace }}
+            {{ end }}
+            {{ if $target }}
+            {{ if and $namespace (ne $namespace $target) }}{{ fail "ARC metrics require a single matching controller namespace" }}{{ end }}
+            {{ $namespace = $target }}
+            {{ end }}
+            {{ end }}
+            {{ if not $namespace }}{{ fail "Cannot infer the controller namespace for ARC metrics" }}{{ end }}
+            {{ $_ := set $otel "controllerNamespace" $namespace }}
+            {{ $_ := set $otel "mode" $mode }}
+            ---
+            apiVersion: meta.gotemplating.fn.crossplane.io/v1alpha1
+            kind: Context
+            data:
+              arcTelemetry: {{ $otel | mustToJson }}
+            {{ end }}
             {{ $id := $xr.metadata.name }}
             {{ range $backend := list "datadog" "prometheus" "opentelemetry" }}
             {{ with get $s $backend }}
@@ -256,8 +284,12 @@ spec:
             {{ $targets := dict "matchExpressions" (list (dict "key" "app.kubernetes.io/component" "operator" "In" "values" (list "controller-manager" "runner-scale-set-listener"))) }}
             {{ $ns := dict }}
             {{ range $s.namespaces }}{{ $_ := set $ns .name . }}{{ end }}
-            {{ if not (hasKey $ns .controllerNamespace) }}{{ fail "Declare the namespace watched for controller metrics" }}{{ end }}
-            {{ $isolated := hasKey (get $ns .controllerNamespace) "network" }}
+            {{ $external := and (eq $backend "opentelemetry") (eq .mode "Existing") }}
+            {{ if and (not $external) (not (hasKey $ns .controllerNamespace)) }}{{ fail "Declare the namespace watched for controller metrics" }}{{ end }}
+            {{ $isolated := hasKey (get $ns .controllerNamespace | default dict) "network" }}
+            {{ if and $external (or $isolated .manageAgentEgress) (not (and .agentNamespace .agentLabels)) }}
+            {{ fail "Existing Collector policies require agentNamespace and agentLabels" }}
+            {{ end }}
             {{ if eq $backend "opentelemetry" }}
             {{ $targets = dict "matchLabels" (dict "arc.trogonstack.github.io/installation" $id) }}
             {{ if eq .mode "Managed" }}
@@ -432,7 +464,7 @@ spec:
           template: |
             {{ $xr := getCompositeResource . }}
             {{ $id := $xr.metadata.name }}
-            {{ with $xr.spec.opentelemetry }}
+            {{ with .context.arcTelemetry }}
             {{ if eq .mode "Managed" }}
             {{ $name := printf "%s-arc-otel" $id }}
             {{ $labels := dict "arc.trogonstack.github.io/collector" $id }}
@@ -649,7 +681,7 @@ spec:
           template: |
             {{ $xr := getCompositeResource . }}
             {{ $s := deepCopy $xr.spec }}
-            {{ if eq $s.opentelemetry.mode "Disabled" }}{{ $_ := unset $s "opentelemetry" }}{{ end }}
+            {{ $_ := set $s "opentelemetry" .context.arcTelemetry }}
             {{ $namespaces := dict }}
             {{ range $s.namespaces }}{{ $_ := set $namespaces .name . }}{{ end }}
             {{ $builders := dict }}

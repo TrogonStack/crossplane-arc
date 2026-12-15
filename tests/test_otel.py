@@ -12,7 +12,7 @@ from pathlib import Path
 import yaml
 from render import render_request
 from test_installation import PACKAGE
-from test_managed_otel import CONFIG, MANAGED, installation, one
+from test_managed_otel import CONFIG, one
 
 GAUGES = {
     "gha_busy_runners": 2,
@@ -120,7 +120,8 @@ class CollectorTests(unittest.TestCase):
         self.assert_metrics(yaml.safe_load(CONFIG.read_text()))
 
     def test_managed_collector(self):
-        _, resources = render_request(PACKAGE, installation(MANAGED))
+        source = PACKAGE / "examples/managed-telemetry.yaml.tmpl"
+        _, resources = render_request(PACKAGE, yaml.safe_load(source.read_text()))
         config = one(resources, "ConfigMap")["data"]["collector.yaml"]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "collector.yaml"

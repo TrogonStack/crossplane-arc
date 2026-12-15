@@ -1,5 +1,6 @@
 """Check Collector ownership, discovery and readiness in ARCInstallation."""
 
+import subprocess
 import unittest
 
 import yaml
@@ -17,11 +18,9 @@ EXISTING = {
     "agentNamespace": "telemetry",
     "agentLabels": {"app": "collector"},
 }
-MANAGED = {
-    "mode": "Managed",
-    "controllerNamespace": CONTROLLER,
-    "endpoint": "collector.example.org:4317",
-}
+ENDPOINT_ONLY = {"endpoint": "collector.example.org:4317"}
+MANAGED = dict(ENDPOINT_ONLY, mode="Managed", controllerNamespace=CONTROLLER)
+LEGACY_EXISTING = {k: v for k, v in EXISTING.items() if k != "mode"}
 
 
 def installation(otel=None, *, isolated=False):
@@ -32,7 +31,9 @@ def installation(otel=None, *, isolated=False):
         ns["network"] = {"publicEgress": "None"}
     spec["namespaces"].append(ns)
     spec["components"].append(example()["spec"]["components"][0])
-    if otel is not None:
+    if otel is None:
+        spec.pop("opentelemetry", None)
+    else:
         spec["opentelemetry"] = otel
     return request
 
@@ -48,7 +49,7 @@ def scrape(receiver):
 
 
 class InstallationTelemetryTests(unittest.TestCase):
-    def test_collection_requires_opt_in(self):
+    def test_explicit_opt_out_and_legacy_omission_preserve_component_specs(self):
         for settings in (None, {"mode": "Disabled"}):
             with self.subTest(settings=settings):
                 request = installation(settings)
@@ -61,6 +62,99 @@ class InstallationTelemetryTests(unittest.TestCase):
                     self.assertEqual(
                         one(resources, component["kind"])["spec"], component["spec"]
                     )
+
+    def test_endpoint_only_infers_controller_namespace_from_each_component(self):
+        typed, controller = installation()["spec"]["components"]
+        legacy = one(example()["spec"]["components"], "ARCRunnerScaleSet")
+        namespace = "shared-controllers"
+        controller["namespace"] = namespace
+        typed["spec"]["controllerServiceAccount"]["namespace"] = namespace
+        legacy["spec"]["values"]["controllerServiceAccount"]["namespace"] = namespace
+        for component in (controller, typed, legacy):
+            kind = component["kind"]
+            with self.subTest(kind=kind):
+                request = installation(ENDPOINT_ONLY)
+                request["spec"]["namespaces"][-1]["name"] = namespace
+                request["spec"]["components"] = [component]
+                _, resources = render_request(PACKAGE, request)
+                for resource in (
+                    "Deployment",
+                    "ConfigMap",
+                    "ServiceAccount",
+                    "Service",
+                ):
+                    self.assertEqual(
+                        one(resources, resource)["metadata"]["namespace"], namespace
+                    )
+                config = yaml.safe_load(
+                    one(resources, "ConfigMap")["data"]["collector.yaml"]
+                )
+                (dns,) = scrape(config)["dns_sd_configs"]
+                self.assertEqual(
+                    dns["names"], [f"ci-arc-otel.{namespace}.svc.cluster.local."]
+                )
+                child = one(resources, kind)["spec"]
+                if kind == "ARCController":
+                    self.assertEqual(child["values"]["podLabels"], INSTALLATION)
+                elif kind == "ARCRunnerPool":
+                    self.assertEqual(child["monitoring"], {"installation": "ci"})
+                else:
+                    listener = child["values"]["listenerTemplate"]
+                    self.assertEqual(listener["metadata"]["labels"], INSTALLATION)
+
+    def test_managed_requires_one_declared_controller_namespace(self):
+        undeclared = installation(ENDPOINT_ONLY)
+        undeclared["spec"]["components"].pop()
+        undeclared["spec"]["namespaces"].pop()
+        conflict = installation(ENDPOINT_ONLY)
+        pool = conflict["spec"]["components"][0]
+        pool["spec"]["controllerServiceAccount"]["namespace"] = pool["namespace"]
+        override = installation(dict(MANAGED, controllerNamespace=pool["namespace"]))
+        for name, request in (
+            ("undeclared", undeclared),
+            ("conflict", conflict),
+            ("override", override),
+        ):
+            with self.subTest(case=name):
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    render_request(PACKAGE, request)
+                self.assertRegex(error.exception.stderr, "(?i)namespace")
+
+    def test_existing_collector_can_scrape_an_undeclared_shared_controller(self):
+        request = installation({"mode": "Existing"})
+        request["spec"]["components"].pop()
+        request["spec"]["namespaces"].pop()
+        _, (pool,) = render_request(PACKAGE, request)
+        self.assertEqual(pool["kind"], "ARCRunnerPool")
+        self.assertEqual(pool["spec"]["monitoring"], {"installation": "ci"})
+
+    def test_existing_collector_requires_selectors_for_scrape_policies(self):
+        for isolated, settings in (
+            (True, {"mode": "Existing"}),
+            (False, {"mode": "Existing", "manageAgentEgress": True}),
+        ):
+            with self.subTest(settings=settings):
+                request = installation(settings, isolated=isolated)
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    render_request(PACKAGE, request)
+                self.assertRegex(
+                    error.exception.stderr, "(?i)agentNamespace|agentLabels"
+                )
+
+    def test_legacy_agent_settings_keep_external_ownership(self):
+        request = installation(LEGACY_EXISTING)
+        _, initial = render_request(PACKAGE, request)
+        _, resources = render_request(PACKAGE, request, observed=ready(initial))
+        self.assertCountEqual(
+            [r["kind"] for r in resources], ["ARCController", "ARCRunnerPool"]
+        )
+        self.assertEqual(
+            one(resources, "ARCController")["spec"]["values"]["podLabels"], INSTALLATION
+        )
+        self.assertEqual(
+            one(resources, "ARCRunnerPool")["spec"]["monitoring"],
+            {"installation": "ci"},
+        )
 
     def test_existing_collector_stays_independent(self):
         request = installation(EXISTING, isolated=True)
@@ -97,8 +191,11 @@ class InstallationTelemetryTests(unittest.TestCase):
         for settings, expected in [
             (None, baseline),
             ({"mode": "Disabled"}, baseline),
+            ({"mode": "Existing"}, baseline),
+            (LEGACY_EXISTING, baseline),
             (EXISTING, baseline),
             (dict(EXISTING, manageAgentEgress=True), baseline | {"networkpolicies"}),
+            (ENDPOINT_ONLY, baseline | extra),
             (MANAGED, baseline | extra),
         ]:
             with self.subTest(settings=settings):
@@ -115,7 +212,7 @@ class InstallationTelemetryTests(unittest.TestCase):
                 self.assertFalse(any("*" in rule["verbs"] for rule in rules))
 
     def test_managed_collector_is_tokenless_and_scoped_to_arc_targets(self):
-        request = installation(MANAGED)
+        request = installation(ENDPOINT_ONLY)
         _, initial = render_request(PACKAGE, request)
         _, resources = render_request(PACKAGE, request, observed=ready(initial))
         owned = ["ServiceAccount", "Deployment", "Service", "ConfigMap"]
@@ -188,7 +285,7 @@ class InstallationTelemetryTests(unittest.TestCase):
         )
         self.assertEqual(pipeline["exporters"], ["otlp_grpc/arc"])
         exporter = config["exporters"]["otlp_grpc/arc"]
-        self.assertEqual(exporter["endpoint"], MANAGED["endpoint"])
+        self.assertEqual(exporter["endpoint"], ENDPOINT_ONLY["endpoint"])
         self.assertFalse(exporter.get("tls", {}).get("insecure"))
         self.assertFalse(exporter.get("tls", {}).get("insecure_skip_verify"))
 
