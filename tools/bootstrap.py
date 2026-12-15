@@ -18,6 +18,7 @@ RBAC = "rbac.authorization.k8s.io"
 HELM = "crossplane-contrib-provider-helm"
 CONTROLLERS = {"ARCController": "arc", "EKSKarpenterController": "karpenter"}
 POOL = "ARCRunnerScaleSet"
+TYPED_POOL = "ARCRunnerPool"
 VERBS = ["get", "list", "watch", "create", "update", "patch", "delete"]
 RESOURCES = {
     "Deployment": "deployments",
@@ -73,7 +74,7 @@ def selected(requests):
             if kind not in catalog:
                 raise ValueError(f"Unknown component {kind}")
             selected_apis.add(catalog[kind])
-            if kind in CONTROLLERS or kind == POOL:
+            if kind in CONTROLLERS or kind in (POOL, TYPED_POOL):
                 key = (item["namespace"], item["name"])
                 if key in releases:
                     raise ValueError(f"Duplicate release {key}")
@@ -174,6 +175,9 @@ def requested_permissions(requests, definitions):
         if "network" in ns:
             parent.add("networkpolicies")
     for spec in specs:
+        telemetry = spec.get("opentelemetry", {})
+        if telemetry.get("mode") == "Managed" and telemetry.get("endpoint"):
+            parent.update(["deployments", "configmaps", "serviceaccounts", "services"])
         if "caBundle" in spec:
             parent.add("configmaps")
         if "githubApp" in spec:
@@ -185,7 +189,8 @@ def requested_permissions(requests, definitions):
             if spec["prometheus"].get("alerts"):
                 parent.add("prometheusrules")
         if any(
-            spec.get(k, {}).get("manageAgentEgress") for k in ("datadog", "prometheus")
+            spec.get(k, {}).get("manageAgentEgress")
+            for k in ("datadog", "prometheus", "opentelemetry")
         ):
             parent.add("networkpolicies")
 
@@ -222,6 +227,8 @@ def permissions(definitions, requests):
                     obj["rules"] = [rule for rule in obj["rules"] if rule["resources"]]
                 if obj["rules"]:
                     yield obj
+        if package.name == "arc-installation" and "deployments" in wanted[package.name]:
+            yield from documents(package / "setup/collector-rbac.yaml")
 
 
 def apis(definitions, requests):
@@ -302,6 +309,11 @@ def rule(group, resource, verbs=VERBS):
 
 def release_permissions(release):
     ns = release["namespace"]
+    if release["kind"] == TYPED_POOL:
+        role, _ = documents(PACKAGES / "arc/setup/runner-pool-rbac.yaml.tmpl")
+        for grant in role["rules"]:
+            yield ns, grant
+        return
     yield ns, rule("", "secrets")
     spec = release["spec"]
     if release["kind"] in CONTROLLERS and not spec.get("skipCRDs"):

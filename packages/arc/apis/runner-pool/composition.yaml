@@ -1,0 +1,196 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: arc-runner-pool
+spec:
+  compositeTypeRef:
+    apiVersion: arc.trogonstack.github.io/v1alpha1
+    kind: ARCRunnerPool
+  mode: Pipeline
+  pipeline:
+    - step: render-runner-pool
+      functionRef:
+        name: crossplane-contrib-function-go-templating
+      input:
+        apiVersion: gotemplating.fn.crossplane.io/v1beta1
+        kind: GoTemplate
+        source: Inline
+        inline:
+          template: |
+            {{ $xr := getCompositeResource . }}
+            {{ $s := $xr.spec }}
+            {{ $profile := $s.runner.profile | default "restricted" }}
+            {{ $trusted := eq $profile "trusted-dind" }}
+            {{ if or (not (has $profile (list "restricted" "trusted-dind"))) (ne $trusted (hasKey $s "docker")) }}
+            {{ fail "Only trusted-dind pools accept and require Docker settings" }}
+            {{ end }}
+            {{ if and $trusted (or (not $s.scheduling.dedicated) (not $s.github.runnerGroup) (eq (lower $s.github.runnerGroup) "default")) }}
+            {{ fail "Trusted Docker requires a dedicated runner group and dedicated workers" }}
+            {{ end }}
+            {{ if or (hasKey $s "values") (hasKey $s "patchesFrom") (hasKey $s "template") }}
+            {{ fail "Runner pools do not accept chart overrides, templates or patches" }}
+            {{ end }}
+            {{ $sizes := dict
+                "small" (dict "requests" (dict "cpu" "500m" "memory" "1Gi" "ephemeral-storage" "1Gi") "limits" (dict "cpu" "2" "memory" "4Gi" "ephemeral-storage" "10Gi"))
+                "medium" (dict "requests" (dict "cpu" "1" "memory" "2Gi" "ephemeral-storage" "2Gi") "limits" (dict "cpu" "4" "memory" "8Gi" "ephemeral-storage" "20Gi"))
+                "large" (dict "requests" (dict "cpu" "2" "memory" "4Gi" "ephemeral-storage" "4Gi") "limits" (dict "cpu" "8" "memory" "16Gi" "ephemeral-storage" "40Gi")) }}
+            {{ $uid := $s.runner.uid | default 1001 }}
+            {{ $security := dict "runAsNonRoot" true "runAsUser" $uid "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")) "seccompProfile" (dict "type" "RuntimeDefault") }}
+            {{ $mirror := $s.docker.mirror | default dict }}
+            {{ $registry := $mirror.host | default "" }}
+            {{ if $mirror.port }}{{ $registry = printf "%s:%d" $registry (int $mirror.port) }}{{ end }}
+            {{ $release := getComposedResource . "runner-pool" | default dict }}
+            {{ $ready := and (eq (getResourceCondition "Ready" $release).Status "True") (eq (getResourceCondition "Synced" $release).Status "True") }}
+            apiVersion: helm.m.crossplane.io/v1beta1
+            kind: Release
+            metadata:
+              name: {{ $xr.metadata.name | quote }}
+              namespace: {{ $xr.metadata.namespace | quote }}
+              annotations:
+                {{ setResourceNameAnnotation "runner-pool" }}
+                crossplane.io/external-name: {{ $xr.metadata.name | quote }}
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready | quote }}
+            spec:
+              rollbackLimit: 3
+              providerConfigRef:
+                kind: ProviderConfig
+                name: {{ $s.providerConfigRef.name | quote }}
+              forProvider:
+                namespace: {{ $xr.metadata.namespace | quote }}
+                chart:
+                  repository: oci://ghcr.io/actions/actions-runner-controller-charts
+                  name: gha-runner-scale-set
+                  version: "0.15.1"
+                  digest: sha256:2ae7e43db61047aa3c4182e73c8f58ace35e796fa07d41b64fb3c39e81e1f365
+                skipCreateNamespace: true
+                skipCRDs: true
+                wait: true
+                waitTimeout: 5m
+                maxHistory: 20
+                values:
+                  githubConfigUrl: {{ $s.github.url | quote }}
+                  githubConfigSecret: {{ $s.github.secretRef.name | quote }}
+                  {{- with $s.github.runnerGroup }}
+                  runnerGroup: {{ . | quote }}
+                  {{- end }}
+                  controllerServiceAccount:
+                    name: {{ $s.controllerServiceAccount.name | quote }}
+                    namespace: {{ $s.controllerServiceAccount.namespace | quote }}
+                  runnerScaleSetName: {{ $xr.metadata.name | quote }}
+                  minRunners: {{ $s.capacity.min | default 0 }}
+                  maxRunners: {{ $s.capacity.max }}
+                  listenerTemplate:
+                    {{- with $s.monitoring }}
+                    metadata:
+                      labels:
+                        arc.trogonstack.github.io/installation: {{ .installation | quote }}
+                      {{- with .listenerAnnotations }}
+                      annotations: {{ . | mustToJson }}
+                      {{- end }}
+                    {{- end }}
+                    spec:
+                      securityContext:
+                        runAsNonRoot: true
+                        seccompProfile: {type: RuntimeDefault}
+                      containers:
+                        - name: listener
+                          securityContext:
+                            allowPrivilegeEscalation: false
+                            readOnlyRootFilesystem: true
+                            capabilities: {drop: [ALL]}
+                          resources:
+                            requests: {cpu: 50m, memory: 64Mi, ephemeral-storage: 32Mi}
+                            limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 256Mi}
+                          {{- with $s.listener.caConfigMapRef }}
+                          env:
+                            - {name: SSL_CERT_FILE, value: /etc/ca-bundle/ca-certificates.crt}
+                            - {name: SSL_CERT_DIR, value: /etc/ca-bundle}
+                          volumeMounts:
+                            - {name: ca-certificates, mountPath: /etc/ca-bundle, readOnly: true}
+                      volumes:
+                        - name: ca-certificates
+                          configMap:
+                            name: {{ .name | quote }}
+                            items: [{key: ca-certificates.crt, path: ca-certificates.crt}]
+                          {{- end }}
+                  template:
+                    spec:
+                      automountServiceAccountToken: false
+                      enableServiceLinks: false
+                      securityContext:
+                        fsGroup: {{ $uid }}
+                        {{- if $trusted }}
+                        supplementalGroups: [123]
+                        {{- end }}
+                        seccompProfile: {type: RuntimeDefault}
+                      {{- with $s.scheduling.dedicated }}
+                      nodeSelector:
+                        {{ .key | quote }}: {{ .value | quote }}
+                      tolerations:
+                        - key: {{ .key | quote }}
+                          operator: Equal
+                          value: {{ .value | quote }}
+                          effect: NoSchedule
+                      {{- end }}
+                      containers:
+                        - name: runner
+                          image: {{ $s.runner.image | quote }}
+                          command: [/home/runner/run.sh]
+                          securityContext: {{ $security | mustToJson }}
+                          resources: {{ get $sizes ($s.runner.size | default "small") | mustToJson }}
+                          {{- if $trusted }}
+                          env:
+                            - {name: DOCKER_HOST, value: "unix:///var/run/docker.sock"}
+                            - {name: RUNNER_WAIT_FOR_DOCKER_IN_SECONDS, value: "120"}
+                          volumeMounts:
+                            - {name: work, mountPath: /home/runner/_work}
+                            - {name: dind-sock, mountPath: /var/run}
+                      initContainers:
+                        - name: init-dind-externals
+                          image: {{ $s.runner.image | quote }}
+                          command: [cp]
+                          args: [-r, /home/runner/externals/., /home/runner/tmpDir/]
+                          securityContext: {{ $security | mustToJson }}
+                          resources:
+                            requests: {cpu: 100m, memory: 64Mi, ephemeral-storage: 128Mi}
+                            limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 1Gi}
+                          volumeMounts:
+                            - {name: dind-externals, mountPath: /home/runner/tmpDir}
+                        - name: dind
+                          image: {{ $s.docker.image | quote }}
+                          restartPolicy: Always
+                          securityContext: {privileged: true}
+                          resources: {{ get $sizes ($s.docker.size | default "small") | mustToJson }}
+                          args:
+                            - dockerd
+                            - --host=unix:///var/run/docker.sock
+                            - --group=$(DOCKER_GROUP_GID)
+                            {{- if $registry }}
+                            - {{ printf "--registry-mirror=https://%s" $registry | quote }}
+                            {{- end }}
+                          env:
+                            - {name: DOCKER_GROUP_GID, value: "123"}
+                          startupProbe:
+                            exec: {command: [docker, info]}
+                            failureThreshold: 24
+                            periodSeconds: 5
+                          volumeMounts:
+                            - {name: work, mountPath: /home/runner/_work}
+                            - {name: dind-sock, mountPath: /var/run}
+                            - {name: dind-externals, mountPath: /home/runner/externals}
+                            {{- if $mirror.caConfigMapRef }}
+                            - name: mirror-ca
+                              mountPath: {{ printf "/etc/docker/certs.d/%s" $registry | quote }}
+                              readOnly: true
+                            {{- end }}
+                      volumes:
+                        - {name: work, emptyDir: {}}
+                        - {name: dind-sock, emptyDir: {}}
+                        - {name: dind-externals, emptyDir: {}}
+                        {{- with $mirror.caConfigMapRef }}
+                        - name: mirror-ca
+                          configMap:
+                            name: {{ .name | quote }}
+                            items: [{key: ca.crt, path: ca.crt}]
+                        {{- end }}
+                      {{- end }}

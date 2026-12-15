@@ -1,0 +1,108 @@
+# Runner pool profiles
+
+Use [ARCRunnerPool](../../packages/arc/apis/runner-pool/definition.yaml) for new pools.
+The [composition](../../packages/arc/apis/runner-pool/composition.yaml) sends an
+explicit pod template to the pinned ARC chart. Each pool owns a namespaced
+Helm Release with the same name. No post-renderer or patch ConfigMap is involved.
+
+| Setting | [Restricted](../../packages/arc/examples/runner-pool.yaml.tmpl) | [Trusted Docker](../../packages/arc/examples/runner-pool-docker.yaml.tmpl) |
+| --- | --- | --- |
+| `runner.profile` | `restricted` by default | Explicit `trusted-dind` |
+| Job containers and Docker actions | Unavailable | Per-pod Docker daemon on Kubernetes 1.29+ |
+| GitHub scope | Repository, or organization with a named group | Organization with a dedicated non-default group |
+| Worker placement | Standard scheduling or dedicated | Dedicated label and matching taint required |
+| Pod Security admission | Enforce `restricted` | Separate privileged namespace |
+
+## Required inputs
+
+- Supply a namespaced `providerConfigRef.name` and the ARC controller's
+  `controllerServiceAccount.name` and `.namespace`. Keep the controller outside
+  the runner namespace. Review [provider permissions](runner-pool-rbac.md).
+- Use a GitHub.com organization or repository HTTPS URL in `github.url`.
+  Reference the existing GitHub App Secret in the runner namespace by
+  `github.secretRef.name`. For organization pools set `github.runnerGroup`.
+  Restrict the group to approved repositories and workflows in GitHub.
+- Set `capacity.max` explicitly. `capacity.min` defaults to zero. Set both to
+  zero to stop accepting new jobs while running jobs finish.
+- Supply `runner.image` with a SHA-256 digest. The image must provide
+  `/home/runner/run.sh`, writable runner directories and a non-root user.
+  `runner.uid` defaults to 1001. Choose a UID matching the image.
+
+The profile, provider, controller and GitHub references are immutable. Rotate
+credentials in the referenced Secret. Use a new pool for a change in trust
+or ownership. A digest identifies content. Approve its source before use.
+
+## Isolation and resource limits
+
+The runner has no automatically mounted Kubernetes token, privilege escalation,
+Linux capabilities or host mounts. It runs with RuntimeDefault seccomp.
+Bake tools into the image if a workflow previously relied on sudo. The
+listener keeps its ARC service account for scaling and uses a read-only root
+filesystem. The controller supplies its image. Pin that image when installing
+or upgrading a [controller](../../packages/arc/examples/controller.yaml.tmpl).
+
+Choose `runner.size` and `docker.size` independently. Both default to `small`.
+Each entry gives CPU, memory and ephemeral storage per container.
+
+| Size or container | Requests | Limits |
+| --- | --- | --- |
+| small | 500m, 1Gi, 1Gi | 2, 4Gi, 10Gi |
+| medium | 1, 2Gi, 2Gi | 4, 8Gi, 20Gi |
+| large | 2, 4Gi, 4Gi | 8, 16Gi, 40Gi |
+| Docker initialization | 100m, 64Mi, 128Mi | 1, 512Mi, 1Gi |
+| Listener | 50m, 64Mi, 32Mi | 1, 512Mi, 256Mi |
+
+Set `scheduling.dedicated.key` and `.value` to select a worker label and
+tolerate its matching `NoSchedule` taint. Provision and verify the taint,
+worker isolation, namespace quotas and network policies separately.
+Restrict writes to platform operators. The API cannot verify the GitHub
+group policy, node isolation or image contents.
+
+## Docker and registry trust
+
+The trusted profile requires a digest-pinned `docker.image` compatible with
+the Docker daemon entrypoint. Only the daemon is privileged. The runner
+can control it through the pod-local Unix socket, so treat every job on
+this pool as privileged. Never route untrusted pull requests here. Use
+a job-local BuildKit builder through Docker. Neither profile mounts a shared
+host builder socket.
+
+Container limits cover the declared processes. Verify how the node runtime
+accounts for nested containers before relying on those limits for builds.
+Where a runtime requires dynamic cgroup placement, supply an approved daemon
+image that handles it in its entrypoint. The API accepts no command or flag
+overrides.
+
+Omit `docker.mirror` for direct pulls. The mirror uses HTTPS. Omit the port
+for standard HTTPS and the CA reference for a publicly trusted certificate.
+For a private CA, mount only the public `ca.crt` key from a ConfigMap in
+the runner namespace. The example assumes an existing TLS endpoint.
+
+```yaml
+mirror:
+  host: mirror.example.org
+  port: 5443
+  caConfigMapRef:
+    name: mirror-ca
+```
+
+For a custom listener trust store, `listener.caConfigMapRef.name` selects a
+ConfigMap with a complete public CA bundle in `ca-certificates.crt` in the
+listener namespace. Do not put keys or credentials in either ConfigMap.
+
+## Integration and compatibility
+
+Under `ARCInstallation`, use `kind: ARCRunnerPool` with the same component
+spec. The installation manages listener monitoring. A standalone pool can
+supply `monitoring.installation` for the listener label. Enable listener metrics
+on the controller when scraping. By default, the installation labels
+listeners for discovery by an [existing Collector](arc-telemetry.md#existing-collector).
+Set `opentelemetry: {mode: Disabled}` to opt out of OpenTelemetry.
+Reserve `monitoring.listenerAnnotations` for the
+installation's generated discovery check. Limit writes to trusted operators
+because the monitoring agent interprets that check.
+
+Existing `ARCRunnerScaleSet` requests keep their chart values and patches.
+The typed API omits raw Helm values, arbitrary sidecars, host paths and
+post-render patches. Use strict field validation to catch unsupported fields
+before Kubernetes can prune them. See the [migration guide](../how-to/migrate-arc.md).

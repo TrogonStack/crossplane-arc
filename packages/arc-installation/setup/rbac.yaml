@@ -21,7 +21,7 @@ rules:
     resources: [providerconfigs]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [arc.trogonstack.github.io]
-    resources: [arccontrollers, arcrunnerscalesets, arcbuildkits, arcregistrymirrors, arcactionscaches]
+    resources: [arccontrollers, arcrunnerpools, arcrunnerscalesets, arcbuildkits, arcregistrymirrors, arcactionscaches]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [monitoring.coreos.com]
     resources: [podmonitors, prometheusrules]

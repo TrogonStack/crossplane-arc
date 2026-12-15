@@ -12,13 +12,19 @@ This cluster-scoped API requires Crossplane 2.5 or later. Restrict it to platfor
 | `namespaces[].mode: Managed` | Create a dedicated namespace with `podSecurity` set to `restricted`, `baseline` or `privileged` for enforce, audit and warn. `podSecurityVersion` defaults to `latest`. |
 | `namespaces[].createHelmProviderConfig` | Create an `in-cluster` Helm ProviderConfig using InjectedIdentity. Supply Helm RBAC separately. |
 | `components[]` | Set `kind`, `namespace`, `name` and the child request's `spec`. Names must be unique within each namespace. Declare the namespace first. |
-| `githubApp` | Create one ExternalSecret in a declared namespace. Set the pool's `values.githubConfigSecret` to the same name. |
+| `githubApp` | Create one ExternalSecret in a declared namespace. Use the same name in `github.secretRef.name` for a typed pool or `values.githubConfigSecret` for a legacy scale set. |
 | `caBundle` | Read a public PEM bundle from the named ConfigMap and key on this cluster. Select recipients with `namespaces[].trustCA`. |
+| `opentelemetry` | Prepare ARC for an [existing Collector](arc-telemetry.md) by default. Choose `Managed` to create one or `Disabled` to opt out. |
 | `datadog` | Configure controller and listener metrics, optional network access and optional monitors. |
 
 Use an unused name for each managed object. An existing namespace can contain independently managed resources. Leave out every component already reconciled elsewhere. Creating a request with the same name can take ownership or cause repeated conflicts. A managed namespace cannot be switched to existing or removed from the list.
 
 **Deleting the installation can delete every managed namespace and all its contents.** Drain runners, remove dependent workloads and preserve data first. Removing a component also removes its managed resources, including service PVCs with the default Delete policy. Keep shared namespaces, AWS storage and cluster controllers on independent lifecycles.
+
+For new pools, select [ARCRunnerPool](runner-pool.md) as the component kind.
+Supply its typed spec without `monitoring`. The installation supplies listener
+monitoring settings. Use a separate privileged namespace for trusted Docker.
+The complete example uses the legacy scale set API for its shared host builder.
 
 ## Creation and readiness
 
@@ -42,6 +48,20 @@ Install External Secrets Operator with the `external-secrets.io/v1` API and auth
 Provide a complete trust bundle, including required public roots, outside the distribution targets. Each recipient gets ConfigMap `ca-certificates` with key `ca-certificates.crt`. The installation sets `caConfigMapName` for selected build and cache services. Configure the controller and listener mounts in chart values as in the example. Job images and Docker daemons have their own trust stores. After CA rotation check the mounted file and restart workloads that cache roots.
 
 ## Metrics and alerts
+
+### OpenTelemetry
+
+Omit `spec.opentelemetry` to use the default `Existing` mode. The
+installation enables ARC metrics and discovery labels. Configure the
+[existing Collector](arc-telemetry.md#existing-collector) and its network
+access separately. To opt out, set `opentelemetry: {mode: Disabled}`.
+
+For a [dedicated Collector](arc-telemetry.md#managed-collector), supply
+both `mode: Managed` and a TLS OTLP gRPC `endpoint` in `host:port` form.
+Declare the controller namespace in `spec.namespaces` and grant the
+additional [Collector role](../../packages/arc-installation/setup/collector-rbac.yaml).
+Review [upgrade behavior](arc-telemetry.md#upgrading) before updating an
+existing installation.
 
 ### Datadog
 

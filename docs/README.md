@@ -12,7 +12,10 @@
 
 ## Reference
 
+- [Runner profiles, isolation, capacity and registry trust](reference/runner-pool.md)
+- [Helm provider permissions for runner pools](reference/runner-pool-rbac.md)
 - [Crossplane packages, resource ownership and placement](reference/configurations.md)
+- [ARC metrics and OpenTelemetry](reference/arc-telemetry.md)
 - [ARCInstallation, namespace ownership, secrets, networking and monitoring](reference/arc-installation.md)
 - [Per-node BuildKit, Docker Hub mirror and Actions cache](reference/arc-services.md)
 - [Actions cache S3 storage, KMS encryption and EKS Pod Identity](reference/eks-arc-cache.md)

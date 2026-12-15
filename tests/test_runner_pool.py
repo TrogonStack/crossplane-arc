@@ -1,0 +1,191 @@
+"""Render the secure pool API through both Crossplane and the upstream chart."""
+
+import json
+import unittest
+
+import yaml
+from render import PACKAGES, render_request
+from test_compositions import chart_objects
+
+from tools import bootstrap
+
+ARC = PACKAGES / "arc"
+
+
+def example(docker=False):
+    name = "runner-pool-docker" if docker else "runner-pool"
+    return yaml.safe_load((ARC / "examples" / f"{name}.yaml.tmpl").read_text())
+
+
+def compose(request):
+    _, (release,) = render_request(ARC, request, "runner-pool")
+    return release
+
+
+class RunnerPoolTests(unittest.TestCase):
+    def assert_limits(self, container):
+        for bound in ("requests", "limits"):
+            self.assertEqual(
+                set(container["resources"][bound]),
+                {"cpu", "memory", "ephemeral-storage"},
+            )
+
+    def assert_hardened(self, container):
+        self.assert_limits(container)
+        ctx = container["securityContext"]
+        self.assertFalse(ctx.get("privileged", False))
+        self.assertFalse(ctx["allowPrivilegeEscalation"])
+        self.assertEqual(ctx["capabilities"], {"drop": ["ALL"]})
+
+    def pod(self, request):
+        release = compose(request)
+        spec = release["spec"]
+        self.assertEqual(
+            spec["providerConfigRef"], {"kind": "ProviderConfig", "name": "in-cluster"}
+        )
+        params = spec["forProvider"]
+        self.assertTrue(params["skipCreateNamespace"] and params["skipCRDs"])
+        self.assertNotIn("patchesFrom", params)
+        self.assertNotIn("containerMode", params["values"])
+        self.assertEqual(
+            bootstrap.chart_ref(bootstrap.POOL),
+            "{repository}/{name}@{digest}".format(**params["chart"]),
+        )
+        chart = {obj["kind"]: obj for obj in chart_objects(release)}
+        scale_set = chart["AutoscalingRunnerSet"]["spec"]
+        self.assertEqual(scale_set["runnerScaleSetName"], request["metadata"]["name"])
+        self.assertEqual(
+            scale_set["minRunners"], request["spec"]["capacity"].get("min", 0)
+        )
+        self.assertEqual(scale_set["maxRunners"], request["spec"]["capacity"]["max"])
+        listener = scale_set["listenerTemplate"]["spec"]
+        self.assertTrue(listener["securityContext"]["runAsNonRoot"])
+        self.assertEqual(
+            listener["securityContext"]["seccompProfile"]["type"], "RuntimeDefault"
+        )
+        self.assert_hardened(listener["containers"][0])
+        if "listener" in request["spec"]:
+            self.assertEqual(listener["volumes"][0]["configMap"]["name"], "public-ca")
+            self.assertTrue(listener["containers"][0]["volumeMounts"][0]["readOnly"])
+        else:
+            self.assertNotIn("volumes", listener)
+        self.assertTrue(
+            listener["containers"][0]["securityContext"]["readOnlyRootFilesystem"]
+        )
+        pod = scale_set["template"]["spec"]
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertFalse(pod["enableServiceLinks"])
+        self.assertEqual(
+            pod["serviceAccountName"], chart["ServiceAccount"]["metadata"]["name"]
+        )
+        self.assertEqual(
+            pod["securityContext"]["seccompProfile"]["type"], "RuntimeDefault"
+        )
+        self.assertFalse(any("hostPath" in v for v in pod.get("volumes", [])))
+        (runner,) = pod["containers"]
+        self.assert_hardened(runner)
+        self.assertTrue(runner["securityContext"]["runAsNonRoot"])
+        self.assertEqual(runner["image"], request["spec"]["runner"]["image"])
+        return pod
+
+    def test_restricted_by_default_and_can_drain(self):
+        request = example()
+        request["spec"]["capacity"]["max"] = 0
+        pod = self.pod(request)
+        self.assertFalse(pod.get("initContainers"))
+        self.assertFalse(pod.get("volumes"))
+        runner = pod["containers"][0]
+        self.assertEqual(runner["securityContext"]["runAsUser"], 1001)
+        self.assertNotIn("DOCKER_HOST", {e["name"] for e in runner.get("env", [])})
+        self.assertEqual(runner["resources"]["limits"]["cpu"], "2")
+
+    def test_trusted_docker_uses_only_pod_local_volumes_and_a_tls_mirror(self):
+        request = example(docker=True)
+        spec = request["spec"]
+        spec["listener"] = {"caConfigMapRef": {"name": "public-ca"}}
+        spec["runner"]["uid"] = 2000
+        spec["docker"].update(
+            size="large",
+            mirror={
+                "host": "mirror.example.org",
+                "port": 5443,
+                "caConfigMapRef": {"name": "mirror-ca"},
+            },
+        )
+        pod = self.pod(request)
+        self.assertEqual(pod["nodeSelector"], {"workload": "trusted-ci"})
+        self.assertEqual(
+            pod["tolerations"],
+            [
+                {
+                    "key": "workload",
+                    "operator": "Equal",
+                    "value": "trusted-ci",
+                    "effect": "NoSchedule",
+                }
+            ],
+        )
+        runner = pod["containers"][0]
+        self.assertEqual(runner["securityContext"]["runAsUser"], 2000)
+        self.assertEqual(pod["securityContext"]["fsGroup"], 2000)
+        init, daemon = pod["initContainers"]
+        self.assert_hardened(init)
+        self.assertEqual(init["image"], runner["image"])
+        self.assertEqual(init["securityContext"], runner["securityContext"])
+        self.assert_limits(daemon)
+        self.assertEqual(daemon["resources"]["limits"]["cpu"], "8")
+        self.assertEqual(daemon["name"], "dind")
+        self.assertEqual(daemon["image"], spec["docker"]["image"])
+        self.assertEqual(daemon["restartPolicy"], "Always")
+        self.assertTrue(daemon["securityContext"]["privileged"])
+        self.assertEqual(daemon["startupProbe"]["exec"]["command"], ["docker", "info"])
+        self.assertNotIn("command", daemon)
+        self.assertEqual(
+            daemon["args"],
+            [
+                "dockerd",
+                "--host=unix:///var/run/docker.sock",
+                "--group=$(DOCKER_GROUP_GID)",
+                "--registry-mirror=https://mirror.example.org:5443",
+            ],
+        )
+        mounts = {m["name"]: m for m in daemon["volumeMounts"]}
+        self.assertTrue(mounts["mirror-ca"]["readOnly"])
+        self.assertEqual(
+            mounts["mirror-ca"]["mountPath"],
+            "/etc/docker/certs.d/mirror.example.org:5443",
+        )
+        self.assertEqual(
+            {m["name"] for m in runner["volumeMounts"]}, {"work", "dind-sock"}
+        )
+        self.assertEqual(
+            {v["name"] for v in pod["volumes"] if "emptyDir" in v},
+            {"work", "dind-sock", "dind-externals"},
+        )
+        self.assertEqual(
+            pod["volumes"][-1]["configMap"]["items"],
+            [{"key": "ca.crt", "path": "ca.crt"}],
+        )
+
+    def test_bootstrap_uses_namespace_only_permissions(self):
+        for request in (example(), example(docker=True)):
+            source = [request]
+            definitions, releases = bootstrap.selected(source)
+            self.assertEqual(list(bootstrap.permissions(definitions, source)), [])
+            ns = request["metadata"]["namespace"]
+            (config,) = bootstrap.configs(source, releases)
+            self.assertEqual(config["metadata"]["namespace"], ns)
+            role, binding = bootstrap.access(releases, "control", "installer", "pool")
+            self.assertEqual(role["kind"], "Role")
+            self.assertEqual(role["metadata"]["namespace"], ns)
+            self.assertNotIn("configmaps", json.dumps(role))
+            self.assertEqual(
+                binding["subjects"],
+                [
+                    {
+                        "kind": "ServiceAccount",
+                        "namespace": "control",
+                        "name": "installer",
+                    }
+                ],
+            )

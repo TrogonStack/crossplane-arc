@@ -8,17 +8,31 @@ For clusters using the [bundle Configuration](install-package.md), use the packa
 
 Start with one of these requests and edit a local copy.
 
+- [Controller and restricted pool with a dedicated Collector](../../packages/arc-installation/examples/managed-telemetry.yaml.tmpl) creates a controller, pool and dedicated Collector in existing namespaces. Supply the OTLP endpoint, GitHub repository and Secret reference. Verify the controller name, service account and pool name are unused.
+- [Restricted runner pool](../../packages/arc/examples/runner-pool.yaml.tmpl) uses a shared controller and a dedicated runner namespace. Start here for new pools.
 - [Shared controller](../../packages/arc-installation/examples/shared-controller.yaml.tmpl) adds one pool with a distinct name and a maximum of one runner. The namespace, controller, Secret and worker capacity already exist.
 - [Complete installation](../../packages/arc-installation/examples/installation.yaml.tmpl) creates dedicated namespaces, a controller and services. Replace the example network ranges, certificate source, storage, GitHub settings and monitoring inputs. Remove integrations you do not use. [Installation reference](../reference/arc-installation.md)
 
 Use a distinct owner for each resource. Inventory Helm releases, cluster APIs, service accounts, namespaces, PVCs and AWS identifiers before choosing names. An existing Helm release can be modified or removed by a second reconciler.
+
+The shared controller example uses the default [existing Collector](../reference/arc-telemetry.md#existing-collector)
+mode. Have the controller owner enable listener metrics. Configure your
+Collector to scrape ARC and allow access on TCP 8080. The installation
+leaves network access unchanged unless you supply scraper selectors.
+
+If you need a [dedicated Collector](../reference/arc-telemetry.md#managed-collector),
+set `mode: Managed` and `endpoint` under `spec.opentelemetry`. For the shared
+controller example, also add `{name: arc-systems, mode: Existing}` to
+`spec.namespaces`. The complete example uses Datadog and explicitly opts
+out with `opentelemetry: {mode: Disabled}`. Remove its `datadog` block if
+you plan to send the same metrics to Datadog over OTLP.
 
 ## Render the platform inputs
 
 Run from the repository root. The example writes only to a new local directory. Substitute your edited request path. Each phase accepts multiple request files and multi-document YAML.
 
 ```sh
-request=packages/arc-installation/examples/shared-controller.yaml.tmpl
+request=packages/arc/examples/runner-pool.yaml.tmpl
 mkdir arc-bootstrap
 for phase in dependencies apis crds configs access
 do
@@ -40,12 +54,20 @@ When reusing packages, pass `--reuse` for each existing package object name in t
 
 The access phase supports local InjectedIdentity and the chart resources in the examples. Controller installations need cluster-wide rights. Karpenter can manage nodes and evict pods. Use a dedicated provider identity and restrict permission to create Helm releases. The renderer rejects unsupported object kinds and wildcard role grants. Review permissions for custom chart hooks, post-render patches and alternate provider identities separately. Platform-specific scheduling, CA mounts and egress rules for the provider and functions remain part of the platform configuration.
 
+For [typed pools](../reference/runner-pool.md), the access phase emits the [reviewed namespace rules](../reference/runner-pool-rbac.md) for the pinned chart. It grants no patch ConfigMap access.
+
 ## Sync the workloads
 
 1. For existing namespaces, install the selected configs and access grants before the requests. For managed namespaces, submit the installation after the APIs are ready, wait for the namespaces to become Active, then sync the namespaced grants. The Helm provider can report permission errors until the bindings arrive. Do not wait for the whole installation before granting access.
 1. For new EKS workers, prepare the Karpenter namespace and AWS provider. Include the [infrastructure](../../packages/eks-karpenter-infrastructure/examples/infrastructure.yaml.tmpl), [controller](../../packages/eks-karpenter/examples/controller.yaml.tmpl) and [capacity](../../packages/eks-arc-capacity/examples/capacity.yaml.tmpl) requests in the corresponding platform renders. Sync infrastructure first. Match the service account, queue, cluster and node role across the requests. Wait for the controller and CRDs before creating capacity. Reuse any of these layers independently.
 1. For new cache storage, use [EKSARCActionsCache](../reference/eks-arc-cache.md) and verify the identity association before starting the cache server. Use separate renders per target cluster when AWS requests live on a management cluster.
 1. Sync the edited installation. Check `status.components`, then verify the listener, a real job and the [selected services](../reference/arc-services.md). Inspect [Helm recovery status](../reference/docker-and-karpenter.md#helm-failure-recovery) if a child stalls.
+
+If you use OpenTelemetry, verify that the Collector discovers the
+listener. Run a job long enough to span a scrape interval and check
+`cicd.worker.count` in the destination for the expected installation and
+scale set. Confirm that the busy count rises and returns to zero on an
+otherwise idle pool. Check for duplicate series after changing scrapers.
 
 ## Upgrade or retire a pool
 

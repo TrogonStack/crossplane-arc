@@ -12,7 +12,7 @@ from render import PACKAGES
 from tools.release import package_metadata
 
 CHILDREN = {
-    "arc": ["ARCController", "ARCRunnerScaleSet"],
+    "arc": ["ARCController", "ARCRunnerScaleSet", "ARCRunnerPool"],
     "arc-installation": ["ARCInstallation"],
     "arc-services": ["ARCBuildKit", "ARCRegistryMirror", "ARCActionsCache"],
 }

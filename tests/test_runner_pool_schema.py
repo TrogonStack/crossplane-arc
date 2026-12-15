@@ -1,0 +1,94 @@
+"""Exercise the XRD with Kubernetes schema and CEL validation."""
+
+import subprocess
+import unittest
+
+import yaml
+from test_runner_pool import ARC, example
+
+
+def validate(request):
+    return subprocess.run(
+        [
+            "crossplane",
+            "resource",
+            "validate",
+            "--error-on-missing-schemas",
+            ARC / "apis/runner-pool/definition.yaml",
+            "-",
+        ],
+        check=False,
+        input=yaml.safe_dump(request),
+        text=True,
+        capture_output=True,
+    )
+
+
+class PoolSchemaTests(unittest.TestCase):
+    def test_valid_inputs(self):
+        restricted, trusted = example(), example(docker=True)
+        org = example()
+        org["spec"]["github"] = trusted["spec"]["github"]
+        trusted["spec"]["docker"]["mirror"] = {
+            "host": "mirror.example.org",
+            "port": 5443,
+            "caConfigMapRef": {"name": "mirror-ca"},
+        }
+        for request in (restricted, trusted, org):
+            result = validate(request)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_rejected_requests(self):
+        cases = [
+            (False, "runner.image", None),
+            (False, "runner.image", "actions-runner:latest"),
+            (False, "runner.uid", 0),
+            (False, "runner.profile", "unknown"),
+            (False, "runner.size", "unlimited"),
+            (False, "capacity.max", None),
+            (False, "capacity.min", 3),
+            (False, "providerConfigRef", None),
+            (False, "controllerServiceAccount.name", "default"),
+            (False, "github.secretRef", None),
+            (False, "github.secretRef.name", "null"),
+            (False, "github.url", "http://github.com/example-org/repo"),
+            (False, "github.url", "https://github.com/example-org"),
+            (False, "github.runnerGroup", "org-only"),
+            (False, "docker", example(True)["spec"]["docker"]),
+            (
+                False,
+                "monitoring",
+                {
+                    "installation": "ci",
+                    "listenerAnnotations": {"example.org/unsupported": "true"},
+                },
+            ),
+            (False, "values", {"template": {}}),
+            (False, "patchesFrom", []),
+            (False, "runner.serviceAccountName", "default"),
+            (False, "runner.volumes", [{"hostPath": {"path": "/data"}}]),
+            (True, "docker", None),
+            (True, "docker.image", "docker:dind"),
+            (True, "docker.args", ["--debug"]),
+            (True, "docker.command", ["sh"]),
+            (True, "docker.mirror", {"host": "http://mirror.example.org"}),
+            (True, "docker.mirror", {"host": "mirror.example.org", "port": 65536}),
+            (True, "github.runnerGroup", None),
+            (True, "github.runnerGroup", "Default"),
+            (True, "github.runnerGroup", "NULL"),
+            (True, "scheduling", None),
+        ]
+        for docker, field, value in cases:
+            with self.subTest(docker=docker, field=field, value=value):
+                request = example(docker)
+                item = request["spec"]
+                *parents, key = field.split(".")
+                for parent in parents:
+                    item = item[parent]
+                if value is None:
+                    del item[key]
+                else:
+                    item[key] = value
+                result = validate(request)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("1 failure cases", result.stdout)

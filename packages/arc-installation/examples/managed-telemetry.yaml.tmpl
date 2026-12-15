@@ -1,0 +1,52 @@
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: ARCInstallation
+metadata:
+  name: ci
+spec:
+  opentelemetry:
+    mode: Managed
+    endpoint: collector.example.org:4317
+  namespaces:
+    - name: arc-systems
+      mode: Existing
+    - name: arc-runners
+      mode: Existing
+  components:
+    - kind: ARCController
+      namespace: arc-systems
+      name: arc
+      spec:
+        providerConfigRef:
+          name: in-cluster
+        values:
+          image:
+            tag: 0.15.1@sha256:4b51a20db717b194e2f3fa96cfe2ddcb21602811f79053c75fd1a383517b9f90
+          resources:
+            requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 32Mi}
+            limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 256Mi}
+          podSecurityContext:
+            runAsNonRoot: true
+            seccompProfile: {type: RuntimeDefault}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          serviceAccount:
+            name: arc-gha-rs-controller
+    - kind: ARCRunnerPool
+      namespace: arc-runners
+      name: ci-linux
+      spec:
+        providerConfigRef:
+          name: in-cluster
+        controllerServiceAccount:
+          namespace: arc-systems
+          name: arc-gha-rs-controller
+        github:
+          url: https://github.com/example-org/example-repo
+          secretRef:
+            name: arc-github-app
+        capacity:
+          max: 2
+        runner:
+          image: ghcr.io/actions/actions-runner:2.339.0@sha256:10b27a808cadac719f97ba54e0aad3f97de2809fae33a9d7c0e7173147952359

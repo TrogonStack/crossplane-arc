@@ -21,11 +21,11 @@ Keep [source bootstrap](bootstrap.md) deployments under their current owner unti
 ## Prepare platform access
 
 1. Public ARC packages require no registry credentials. The Upbound copy of the bundle also resolves its children from GHCR. If your organization uses a private mirror, adapt the [registry ImageConfig](../../packages/crossplane-arc/examples/private-registry.yaml.tmpl) to reference an existing registry pull Secret in the Crossplane namespace. Its prefix covers the bundle and all child images. A pull Secret on the root Configuration alone does not cover child lookups.
-1. Prepare your [shared-controller](../../packages/arc-installation/examples/shared-controller.yaml.tmpl) or [dedicated installation](../../packages/arc-installation/examples/installation.yaml.tmpl) request. For a shared controller, reference its existing service account and an existing GitHub Secret in the runner namespace. Choose an unused release and runner name.
+1. Prepare your [restricted pool](../../packages/arc/examples/runner-pool.yaml.tmpl), [shared-controller](../../packages/arc-installation/examples/shared-controller.yaml.tmpl) or [dedicated installation](../../packages/arc-installation/examples/installation.yaml.tmpl) request. For a shared controller, reference its existing service account and an existing GitHub Secret in the runner namespace. Choose an unused release and runner name.
 1. If the Helm provider is already installed, reuse its service account. Skip `helm-runtime`. For a new provider, render and review the optional stable service account configuration before installing the bundle. Its ImageConfig applies to matching provider images across the cluster and takes precedence over a package runtime reference.
 
 ```sh
-request=packages/arc-installation/examples/shared-controller.yaml.tmpl
+request=packages/arc/examples/runner-pool.yaml.tmpl
 python3 tools/bootstrap.py helm-runtime "$request"
 ```
 
@@ -48,7 +48,7 @@ python3 tools/bootstrap.py access "$request" --helm-account provider-helm-arc
 
 Review and sync only the required grants and missing ProviderConfigs. The `permissions` phase renders Crossplane roles without redefining package-owned APIs. The `access` phase requires Helm and grants the provider access to chart resources. Follow the [namespace and CRD ordering instructions](bootstrap.md#sync-the-workloads) for new controllers or namespaces.
 
-Sync the edited ARCInstallation. Check its component status, listener and [a real workflow job](install-arc.md#verify-docker-on-a-runner). For another runner pool, update the request and relevant grants. Leave the cluster-wide package in place.
+Check that the installed release serves the requested API. The 0.1.0 bundle predates `ARCRunnerPool`. Sync the edited request, check its status and listener, then [verify a job for the selected profile](deploy-with-crossplane.md#register-the-pool). For another runner pool, update the request and relevant grants. Leave the cluster-wide package in place.
 
 ## Test package creation locally
 

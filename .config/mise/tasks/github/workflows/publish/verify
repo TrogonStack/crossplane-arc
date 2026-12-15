@@ -5,4 +5,5 @@ set -euo pipefail
 source "$MISE_PROJECT_ROOT/.config/mise/lib/python.sh"
 
 release_python -m unittest discover -s tests -p 'test_*.py' \
-  -k UmbrellaTests -k PackageInstallTests -k ReleaseTests -v
+  -k UmbrellaTests -k PackageInstallTests -k ReleaseTests \
+  -k CollectorSchemaTests -k InstallationTelemetryTests -v

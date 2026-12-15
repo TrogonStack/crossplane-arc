@@ -145,6 +145,13 @@ class CompositionTests(unittest.TestCase):
         )
         account = runner["spec"]["values"]["controllerServiceAccount"]
         deployment = next(obj for obj in resources if obj["kind"] == "Deployment")
+        pod = deployment["spec"]["template"]["spec"]
+        manager = pod["containers"][0]
+        self.assertRegex(manager["image"], r"@sha256:[a-f0-9]{64}$")
+        env = {e["name"]: e.get("value") for e in manager["env"]}
+        self.assertEqual(env["CONTROLLER_MANAGER_CONTAINER_IMAGE"], manager["image"])
+        self.assertTrue(pod["securityContext"]["runAsNonRoot"])
+        self.assertFalse(manager["securityContext"]["allowPrivilegeEscalation"])
         self.assertEqual(deployment["metadata"]["namespace"], account["namespace"])
         self.assertEqual(
             deployment["spec"]["template"]["spec"]["serviceAccountName"],
