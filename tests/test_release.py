@@ -55,7 +55,7 @@ def digests(registry):
     return {name: crane("digest", ref(registry, name)) for name in NAMES}
 
 
-def publish(registry, archive, tag=TAG):
+def publish(registry, archive, tag=TAG, *, publish_upbound=False):
     return subprocess.run(
         [
             sys.executable,
@@ -68,6 +68,7 @@ def publish(registry, archive, tag=TAG):
             tag,
             "--revision",
             REVISION,
+            *(["--publish-upbound"] if publish_upbound else []),
         ],
         cwd=ROOT,
         check=False,
@@ -84,7 +85,7 @@ class ReleaseTests(unittest.TestCase):
         cls.registry = cls.enterClassContext(local_registry())
         directory = cls.enterClassContext(tempfile.TemporaryDirectory())
         cls.archive = Path(directory) / "packages.zip"
-        result = publish(cls.registry, cls.archive)
+        result = publish(cls.registry, cls.archive, publish_upbound=True)
         if result.returncode:
             raise AssertionError(result.stderr)
         cls.expected = digests(cls.registry)
@@ -230,21 +231,32 @@ class ReleaseTests(unittest.TestCase):
         self.enterContext(patch.object(release, "run", side_effect=invoke))
         self.enterContext(patch.object(release, "remote_digest", return_value=None))
         verified = self.enterContext(patch.object(release, "verify_public"))
-        writes = [
-            f"{prefix}/{name}:{VERSION}"
-            for prefix in (f"ghcr.io/{PREFIX}", "xpkg.upbound.io/trogonstack")
-            for name in NAMES
-        ]
-        for mode in ("upload", "download"):
-            with patch.object(
-                release, "exists", side_effect=[False] * 8 + [False, True] * 8
-            ):
-                release.publish("ghcr.io", TAG, REVISION, path)
-            self.assertEqual(events, [mode, *writes])
-            self.assertEqual([call.args[0] for call in verified.call_args_list], writes)
-            verified.reset_mock()
-            events.clear()
-            path.unlink()
+        primary = [f"ghcr.io/{PREFIX}/{name}:{VERSION}" for name in NAMES]
+        mirror = [f"xpkg.upbound.io/trogonstack/{name}:{VERSION}" for name in NAMES]
+        count = len(NAMES)
+        with patch.object(
+            release, "exists", side_effect=[False] * count + [False, True] * count
+        ):
+            release.publish("ghcr.io", TAG, REVISION, path)
+        self.assertEqual(events, ["upload", *primary])
+        self.assertEqual([call.args[0] for call in verified.call_args_list], primary)
+
+        verified.reset_mock()
+        events.clear()
+        path.unlink()
+        with patch.object(
+            release,
+            "exists",
+            side_effect=[True] * count
+            + [False] * count
+            + [True] * (2 * count)
+            + [False, True] * count,
+        ):
+            release.publish("ghcr.io", TAG, REVISION, path, publish_upbound=True)
+        self.assertEqual(events, ["download", *mirror])
+        self.assertEqual(
+            [call.args[0] for call in verified.call_args_list], primary + mirror
+        )
 
     def test_published_configurations(self):
         self.assertCountEqual(
@@ -321,12 +333,12 @@ class ReleaseTests(unittest.TestCase):
             patch.object(release, "verify_public", side_effect=RuntimeError("private")),
             self.assertRaisesRegex(RuntimeError, "private"),
         ):
-            release.publish(registry, TAG, REVISION, self.archive)
+            release.publish(registry, TAG, REVISION, self.archive, publish_upbound=True)
         self.assertCountEqual(
             crane("catalog", registry).splitlines(),
             [f"{PREFIX}/{name}" for name in NAMES],
         )
-        result = publish(registry, self.archive)
+        result = publish(registry, self.archive, publish_upbound=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         for name, digest in self.expected.items():
             self.assertEqual(
@@ -353,7 +365,7 @@ class ReleaseTests(unittest.TestCase):
         registry = self.enterContext(local_registry())
         target = f"{registry}/trogonstack/{BUNDLE}:{VERSION}"
         crane("copy", ref(self.registry, "arc"), target)
-        result = publish(registry, self.archive)
+        result = publish(registry, self.archive, publish_upbound=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(f"Refusing to overwrite existing tag {target}", result.stderr)
         self.assertEqual(crane("catalog", registry), f"trogonstack/{BUNDLE}")
@@ -406,6 +418,10 @@ class RegistryReleaseTests(unittest.TestCase):
             "jobs"
         ]
         call = release_jobs["publish"]
+        self.assertEqual(
+            call["with"]["publish_upbound"],
+            "${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && inputs.publish_upbound }}",
+        )
         self.assertEqual(call["uses"], "./.github/workflows/publish.yaml")
         workflow = yaml.load(
             (workflows / "publish.yaml").read_text(), Loader=yaml.BaseLoader
@@ -419,10 +435,23 @@ class RegistryReleaseTests(unittest.TestCase):
         }
         self.assertEqual(set(call["secrets"]), expected)
         self.assertEqual(set(workflow["on"]["workflow_call"]["secrets"]), expected)
+        self.assertEqual(
+            workflow["on"]["workflow_call"]["inputs"]["publish_upbound"]["default"],
+            "false",
+        )
         self.assertNotIn("UPBOUND_", str(workflow["jobs"]["verify"]))
         job = workflow["jobs"]["publish"]
         self.assertIn("github.event_name != 'pull_request'", job["if"])
         self.assertEqual(job["permissions"]["id-token"], "write")
+        upbound_steps = [
+            step
+            for step in job["steps"]
+            if "google-github-actions/" in step.get("uses", "")
+            or step.get("with", {}).get("registry") == "xpkg.upbound.io"
+        ]
+        self.assertEqual(len(upbound_steps), 3)
+        for step in upbound_steps:
+            self.assertEqual(step["if"], "inputs.publish_upbound")
         self.assertEqual(
             [
                 step["with"]["registry"]

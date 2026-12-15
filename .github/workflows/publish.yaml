@@ -10,6 +10,9 @@ on:
       revision:
         required: false
         type: string
+      publish_upbound:
+        type: boolean
+        default: false
     secrets:
       UPBOUND_PROJECT_ID:
         required: true
@@ -78,12 +81,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Authenticate the publishing workflow
+      - name: Authenticate to Google Cloud for Upbound
+        if: inputs.publish_upbound
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           project_id: ${{ secrets.UPBOUND_PROJECT_ID }}
           workload_identity_provider: ${{ secrets.UPBOUND_WORKLOAD_IDENTITY_PROVIDER }}
       - name: Read the Upbound publishing credentials
+        if: inputs.publish_upbound
         id: robot
         uses: google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262 # v3.0.0
         with:
@@ -91,12 +96,14 @@ jobs:
             access_id:${{ secrets.UPBOUND_ROBOT_ACCESS_ID_SECRET }}
             token:${{ secrets.UPBOUND_ROBOT_TOKEN_SECRET }}
       - uses: docker/login-action@d0b8297dd55199249f38268efae35fcb03f75aab
+        if: inputs.publish_upbound
         with:
           registry: xpkg.upbound.io
           username: ${{ steps.robot.outputs.access_id }}
           password: ${{ steps.robot.outputs.token }}
-      - name: Publish and verify public GHCR and Upbound packages
+      - name: Publish and verify public packages
         env:
           GH_TOKEN: ${{ github.token }}
           REVISION: ${{ needs.verify.outputs.revision }}
+          PUBLISH_UPBOUND: ${{ inputs.publish_upbound }}
         run: mise run github:workflows:publish:upload

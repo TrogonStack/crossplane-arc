@@ -244,13 +244,16 @@ def exists(reference, expected):
     return True
 
 
-def publish(registry, tag, revision, archive):
+def publish(registry, tag, revision, archive, *, publish_upbound=False):
     version = validate(tag, revision, registry)
     production = registry == "ghcr.io"
-    upbound = "xpkg.upbound.io" if production else registry
+    prefixes = [f"{registry}/{PREFIX}"]
+    if publish_upbound:
+        upbound = "xpkg.upbound.io" if production else registry
+        prefixes.append(f"{upbound}/trogonstack")
     destinations = [
         {name: f"{prefix}/{name}:{version}" for name in (*CHILDREN, BUNDLE)}
-        for prefix in (f"{registry}/{PREFIX}", f"{upbound}/trogonstack")
+        for prefix in prefixes
     ]
     if production:
         if run("git", "rev-parse", "HEAD") != revision or archive.exists():
@@ -309,8 +312,15 @@ if __name__ == "__main__":
     parser.add_argument("--tag", required=True)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--archive", required=True, type=Path)
+    parser.add_argument("--publish-upbound", action="store_true")
     args = parser.parse_args()
     try:
-        publish(args.registry, args.tag, args.revision, args.archive)
+        publish(
+            args.registry,
+            args.tag,
+            args.revision,
+            args.archive,
+            publish_upbound=args.publish_upbound,
+        )
     except (RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))

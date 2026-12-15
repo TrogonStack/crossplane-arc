@@ -9,6 +9,10 @@ on:
         description: Existing release tag to retry (leave empty to run Release Please)
         type: string
         required: false
+      publish_upbound:
+        description: Also publish the specified existing release to Upbound
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -18,7 +22,7 @@ concurrency:
 
 jobs:
   release-please:
-    if: github.repository == 'TrogonStack/crossplane-arc' && github.ref == 'refs/heads/main' && inputs.tag == ''
+    if: github.repository == 'TrogonStack/crossplane-arc' && github.ref == 'refs/heads/main' && inputs.tag == '' && !inputs.publish_upbound
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -76,6 +80,7 @@ jobs:
     with:
       tag: ${{ inputs.tag || needs.release-please.outputs.tag }}
       revision: ${{ needs.release-please.outputs.revision }}
+      publish_upbound: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && inputs.publish_upbound }}
     secrets:
       UPBOUND_PROJECT_ID: ${{ secrets.UPBOUND_PROJECT_ID }}
       UPBOUND_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.UPBOUND_WORKLOAD_IDENTITY_PROVIDER }}
