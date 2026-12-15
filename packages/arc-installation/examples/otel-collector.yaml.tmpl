@@ -1,0 +1,97 @@
+receivers:
+  prometheus/arc:
+    trim_metric_suffixes: true
+    config:
+      scrape_configs:
+        - job_name: arc
+          scrape_interval: 30s
+          kubernetes_sd_configs:
+            - role: pod
+              selectors:
+                - role: pod
+                  label: "arc.trogonstack.github.io/installation=${env:ARC_INSTALLATION}"
+              namespaces:
+                names: ["${env:ARC_CONTROLLER_NAMESPACE}"]
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_pod_label_arc_trogonstack_github_io_installation]
+              action: keep
+              regex: .+
+            - source_labels: [__meta_kubernetes_pod_container_name, __meta_kubernetes_pod_phase]
+              action: keep
+              regex: (manager|listener);Running
+            - source_labels: [__meta_kubernetes_pod_ip]
+              target_label: __address__
+              regex: '(.+)'
+              replacement: '$$1:8080'
+            - source_labels: [__meta_kubernetes_pod_ip]
+              target_label: __address__
+              regex: '(.+:.+)'
+              replacement: '[$$1]:8080'
+            - source_labels: [__meta_kubernetes_pod_label_arc_trogonstack_github_io_installation]
+              target_label: arc_installation
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              action: keep
+              regex: gha_((idle|busy|registered|desired|max)_runners|(assigned|running)_jobs|(started|completed)_jobs_total|controller_((pending|running|failed|outdated)_ephemeral_runners|running_listeners))
+            - source_labels: [__name__]
+              regex: gha_idle_runners
+              target_label: worker_state
+              replacement: available
+            - source_labels: [__name__]
+              regex: gha_busy_runners
+              target_label: worker_state
+              replacement: busy
+
+processors:
+  filter/arc:
+    error_mode: propagate
+    metrics:
+      metric:
+        - 'not IsMatch(metric.name, "^gha_")'
+  transform/arc:
+    error_mode: propagate
+    metric_statements:
+      - context: datapoint
+        statements:
+          - set(datapoint.attributes["cicd.worker.state"], datapoint.attributes["worker_state"]) where datapoint.attributes["worker_state"] != nil
+          - set(datapoint.attributes["arc.installation.name"], datapoint.attributes["arc_installation"])
+          - set(datapoint.attributes["arc.scale_set.name"], datapoint.attributes["name"]) where datapoint.attributes["name"] != nil
+          - set(datapoint.attributes["k8s.namespace.name"], datapoint.attributes["namespace"]) where datapoint.attributes["namespace"] != nil
+          - set(datapoint.attributes["arc.job.name"], datapoint.attributes["job_name"]) where datapoint.attributes["job_name"] != nil
+          - set(datapoint.attributes["arc.job.result"], datapoint.attributes["job_result"]) where datapoint.attributes["job_result"] != nil
+          - set(datapoint.attributes["arc.event.name"], datapoint.attributes["event_name"]) where datapoint.attributes["event_name"] != nil
+          - set(datapoint.attributes["arc.repository.name"], datapoint.attributes["repository"]) where datapoint.attributes["repository"] != nil
+          - set(datapoint.attributes["arc.organization.name"], datapoint.attributes["organization"]) where datapoint.attributes["organization"] != nil
+          - set(datapoint.attributes["arc.enterprise.name"], datapoint.attributes["enterprise"]) where datapoint.attributes["enterprise"] != nil
+          - keep_keys(datapoint.attributes, ["cicd.worker.state", "arc.installation.name", "arc.scale_set.name", "k8s.namespace.name", "arc.job.name", "arc.job.result", "arc.event.name", "arc.repository.name", "arc.organization.name", "arc.enterprise.name"])
+          - set(datapoint.value_int, Int(datapoint.value_double)) where IsMatch(metric.name, "^gha_(idle|busy)_runners$$")
+      - context: metric
+        statements:
+          - set(metric.unit, "{worker}") where IsMatch(metric.name, "^gha_.*_runners$$")
+          - set(metric.unit, "{job}") where IsMatch(metric.name, "^gha_.*_jobs$$")
+          - set(metric.unit, "{listener}") where metric.name == "gha_controller_running_listeners"
+          - convert_gauge_to_sum("cumulative", false) where metric.type == METRIC_DATA_TYPE_GAUGE and IsMatch(metric.name, "^gha_") and metric.name != "gha_max_runners"
+          - set(metric.name, "cicd.worker.count") where IsMatch(metric.name, "^gha_(idle|busy)_runners$$")
+          - set(metric.description, "The number of workers on the CI/CD system by state.") where metric.name == "cicd.worker.count"
+          - set(metric.name, "arc.runner.registered") where metric.name == "gha_registered_runners"
+          - set(metric.name, "arc.runner.desired") where metric.name == "gha_desired_runners"
+          - set(metric.name, "arc.runner.limit") where metric.name == "gha_max_runners"
+          - set(metric.name, "arc.job.assigned") where metric.name == "gha_assigned_jobs"
+          - set(metric.name, "arc.job.running") where metric.name == "gha_running_jobs"
+          - set(metric.name, "arc.job.starts") where metric.name == "gha_started_jobs"
+          - set(metric.name, "arc.job.completions") where metric.name == "gha_completed_jobs"
+          - set(metric.name, "arc.controller.ephemeral_runner.pending") where metric.name == "gha_controller_pending_ephemeral_runners"
+          - set(metric.name, "arc.controller.ephemeral_runner.running") where metric.name == "gha_controller_running_ephemeral_runners"
+          - set(metric.name, "arc.controller.ephemeral_runner.failed") where metric.name == "gha_controller_failed_ephemeral_runners"
+          - set(metric.name, "arc.controller.ephemeral_runner.outdated") where metric.name == "gha_controller_outdated_ephemeral_runners"
+          - set(metric.name, "arc.controller.listener.running") where metric.name == "gha_controller_running_listeners"
+
+exporters:
+  otlp/arc:
+    endpoint: ${env:ARC_OTLP_ENDPOINT}
+service:
+  pipelines:
+    metrics/arc:
+      receivers: [prometheus/arc]
+      processors: [filter/arc, transform/arc]
+      exporters: [otlp/arc]

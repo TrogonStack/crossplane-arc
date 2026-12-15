@@ -84,10 +84,8 @@ spec:
                     metadata:
                       labels:
                         arc.trogonstack.github.io/installation: {{ .installation | quote }}
-                      {{- if .datadog }}
-                      annotations:
-                        ad.datadoghq.com/listener.checks: |-
-                          {"openmetrics":{"init_config":{},"instances":[{"namespace":"arc","service":"arc","openmetrics_endpoint":"http://%%host%%:8080/metrics","tags":["arc_installation:{{ .installation }}"],"metrics":[{"gha_assigned_jobs":"jobs.assigned"},{"gha_running_jobs":"jobs.running"},{"gha_registered_runners":"runners.registered"},{"gha_busy_runners":"runners.busy"},{"gha_idle_runners":"runners.idle"},{"gha_desired_runners":"runners.desired"},{"gha_max_runners":"runners.max"},{"gha_started_jobs":"jobs.started"},{"gha_completed_jobs":"jobs.completed"}]}]}}
+                      {{- with .listenerAnnotations }}
+                      annotations: {{ . | mustToJson }}
                       {{- end }}
                     {{- end }}
                     spec:

@@ -55,6 +55,14 @@ class PoolSchemaTests(unittest.TestCase):
             (False, "github.url", "https://github.com/example-org"),
             (False, "github.runnerGroup", "org-only"),
             (False, "docker", example(True)["spec"]["docker"]),
+            (
+                False,
+                "monitoring",
+                {
+                    "installation": "ci",
+                    "listenerAnnotations": {"example.org/unsupported": "true"},
+                },
+            ),
             (False, "values", {"template": {}}),
             (False, "patchesFrom", []),
             (False, "runner.serviceAccountName", "default"),

@@ -169,6 +169,13 @@ spec:
                   required: [installation]
                   properties:
                     installation: *name
-                    datadog:
-                      type: boolean
-                      default: false
+                    listenerAnnotations:
+                      type: object
+                      description: Installation-managed listener discovery metadata. Restrict writes to platform operators.
+                      maxProperties: 1
+                      x-kubernetes-validations:
+                        - rule: "self.all(k, k == 'ad.datadoghq.com/listener.checks')"
+                          message: Only the listener discovery annotation is supported.
+                      additionalProperties:
+                        type: string
+                        maxLength: 4096

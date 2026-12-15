@@ -94,9 +94,11 @@ listener namespace. Do not put keys or credentials in either ConfigMap.
 
 Under `ARCInstallation`, use `kind: ARCRunnerPool` with the same component
 spec. The installation manages listener monitoring. A standalone pool can
-supply `monitoring.installation` for the listener label and enable
-`monitoring.datadog` for OpenMetrics autodiscovery. Enable listener metrics
-on the controller when scraping.
+supply `monitoring.installation` for the listener label. Enable listener metrics
+on the controller when scraping. Configure [OpenTelemetry or Datadog](arc-telemetry.md)
+on the installation. Reserve `monitoring.listenerAnnotations` for the
+installation's generated discovery check. Limit writes to trusted operators
+because the monitoring agent interprets that check.
 
 Existing `ARCRunnerScaleSet` requests keep their chart values and patches.
 The typed API omits raw Helm values, arbitrary sidecars, host paths and

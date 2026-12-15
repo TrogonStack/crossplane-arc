@@ -246,10 +246,10 @@ spec:
             {{ $xr := getCompositeResource . }}
             {{ $s := $xr.spec }}
             {{ $id := $xr.metadata.name }}
-            {{ range $backend := list "datadog" "prometheus" }}
+            {{ range $backend := list "datadog" "prometheus" "opentelemetry" }}
             {{ with get $s $backend }}
             {{ $dd := . }}
-            {{ $prefix := ternary "prometheus-" "" (eq $backend "prometheus") }}
+            {{ $prefix := ternary "" (printf "%s-" $backend) (eq $backend "datadog") }}
             {{ $scrape := printf "%sscrape" $prefix }}
             {{ $egress := printf "%sscraper-egress" $prefix }}
             {{ $targets := dict "matchExpressions" (list (dict "key" "app.kubernetes.io/component" "operator" "In" "values" (list "controller-manager" "runner-scale-set-listener"))) }}
@@ -377,7 +377,7 @@ spec:
                     {{- end }}
                     {{- end }}
             {{ end }}
-            {{ else if .alertMessage }}
+            {{ else if and (eq $backend "datadog") .alertMessage }}
             {{ $queries := dict
                 "failed-runners" (printf "max(last_5m):max:arc.controller.ephemeral_runners.failed{arc_installation:%s} > 0" $id)
                 "missing-listeners" (printf "max(last_5m):sum:arc.controller.listeners.running{arc_installation:%s} < 1" $id) }}
@@ -464,11 +464,11 @@ spec:
             {{ with $spec.docker }}
             {{ if or (hasKey . "args") (hasKey . "command") }}{{ fail "ARCRunnerPool cannot override Docker arguments or commands" }}{{ end }}
             {{ end }}
-            {{ if or $s.prometheus $s.datadog }}
-            {{ range list $s.prometheus $s.datadog }}
+            {{ if or $s.prometheus $s.datadog $s.opentelemetry }}
+            {{ range list $s.prometheus $s.datadog $s.opentelemetry }}
             {{ if and . (ne $spec.controllerServiceAccount.namespace .controllerNamespace) }}{{ fail "Listener and monitoring namespaces must match" }}{{ end }}
             {{ end }}
-            {{ $_ := set $spec "monitoring" (dict "installation" $xr.metadata.name "datadog" (hasKey $s "datadog")) }}
+            {{ $_ := set $spec "monitoring" (dict "installation" $xr.metadata.name) }}
             {{ end }}
             {{ else if $scaleSet }}
             {{ if ne .name $spec.values.runnerScaleSetName }}{{ fail "runnerScaleSetName must match the pool name" }}{{ end }}
@@ -485,20 +485,21 @@ spec:
             {{ if and $ns.trustCA (not (or $controller $pool)) }}
             {{ $_ := set $spec "caConfigMapName" "ca-certificates" }}
             {{ end }}
-            {{ if and $s.prometheus (or $controller $scaleSet) }}
+            {{ if and (or $s.prometheus $s.opentelemetry) (or $controller $scaleSet) }}
+            {{ $scraper := $s.prometheus | default $s.opentelemetry }}
             {{ $values := $spec.values | default dict }}
             {{ $label := dict "arc.trogonstack.github.io/installation" $xr.metadata.name }}
             {{ if $controller }}
-            {{ if ne .namespace $s.prometheus.controllerNamespace }}{{ fail "Controller and Prometheus namespaces must match" }}{{ end }}
+            {{ if ne .namespace $scraper.controllerNamespace }}{{ fail "Controller and monitoring namespaces must match" }}{{ end }}
             {{ $settings := dict "controllerManagerAddr" ":8080" "listenerAddr" ":8080" "listenerEndpoint" "/metrics" }}
             {{ $_ := mustMergeOverwrite $values (dict "metrics" $settings "podLabels" $label) }}
             {{ else }}
-            {{ if ne $values.controllerServiceAccount.namespace $s.prometheus.controllerNamespace }}{{ fail "Listener and Prometheus namespaces must match" }}{{ end }}
+            {{ if ne $values.controllerServiceAccount.namespace $scraper.controllerNamespace }}{{ fail "Listener and monitoring namespaces must match" }}{{ end }}
             {{ $_ := mustMergeOverwrite $values (dict "listenerTemplate" (dict "metadata" (dict "labels" $label))) }}
             {{ end }}
             {{ $_ := set $spec "values" $values }}
             {{ end }}
-            {{ if and $s.datadog (or $controller $scaleSet) }}
+            {{ if and $s.datadog (or $controller $pool) }}
             {{ $values := $spec.values | default dict }}
             {{ $metrics := list }}
             {{ if $controller }}
@@ -510,24 +511,37 @@ spec:
                 (dict "gha_controller_outdated_ephemeral_runners" "controller.ephemeral_runners.outdated")
                 (dict "gha_controller_running_listeners" "controller.listeners.running") }}
             {{ else }}
-            {{ if ne $values.controllerServiceAccount.namespace $s.datadog.controllerNamespace }}{{ fail "Listener and monitoring namespaces must match" }}{{ end }}
+            {{ if and $scaleSet (ne $values.controllerServiceAccount.namespace $s.datadog.controllerNamespace) }}{{ fail "Listener and monitoring namespaces must match" }}{{ end }}
             {{ $metrics = list
                 (dict "gha_assigned_jobs" "jobs.assigned") (dict "gha_running_jobs" "jobs.running")
-                (dict "gha_registered_runners" "runners.registered") (dict "gha_busy_runners" "runners.busy")
-                (dict "gha_idle_runners" "runners.idle") (dict "gha_desired_runners" "runners.desired")
+                (dict "gha_registered_runners" "runners.registered") (dict "gha_desired_runners" "runners.desired")
                 (dict "gha_max_runners" "runners.max") (dict "gha_started_jobs" "jobs.started")
                 (dict "gha_completed_jobs" "jobs.completed") }}
+            {{ if $scaleSet }}
+            {{ $metrics = append $metrics (dict "gha_busy_runners" "runners.busy") }}
+            {{ $metrics = append $metrics (dict "gha_idle_runners" "runners.idle") }}
+            {{ end }}
             {{ end }}
             {{ $instance := dict "namespace" "arc" "service" "arc" "metrics" $metrics "openmetrics_endpoint" "http://%%host%%:8080/metrics" "tags" (list (printf "arc_installation:%s" $xr.metadata.name)) }}
-            {{ $check := dict "openmetrics" (dict "init_config" (dict) "instances" (list $instance)) | mustToJson }}
+            {{ $instances := list $instance }}
+            {{ if $pool }}
+            {{ range $source, $state := dict "gha_idle_runners" "available" "gha_busy_runners" "busy" }}
+            {{ $tags := append $instance.tags (printf "cicd.worker.state:%s" $state) }}
+            {{ $worker := dict "namespace" "cicd" "service" "arc" "metrics" (list (dict $source "worker.count")) "openmetrics_endpoint" $instance.openmetrics_endpoint "tags" $tags }}
+            {{ $instances = append $instances $worker }}
+            {{ end }}
+            {{ end }}
+            {{ $check := dict "openmetrics" (dict "init_config" (dict) "instances" $instances) | mustToJson }}
             {{ if $controller }}
             {{ $settings := dict "controllerManagerAddr" ":8080" "listenerAddr" ":8080" "listenerEndpoint" "/metrics" }}
             {{ $_ := mustMergeOverwrite $values (dict "metrics" $settings "podAnnotations" (dict "ad.datadoghq.com/manager.checks" $check)) }}
-            {{ else }}
+            {{ else if $scaleSet }}
             {{ $annotations := dict "ad.datadoghq.com/listener.checks" $check }}
             {{ $_ := mustMergeOverwrite $values (dict "listenerTemplate" (dict "metadata" (dict "annotations" $annotations))) }}
+            {{ else }}
+            {{ $_ := set $spec.monitoring "listenerAnnotations" (dict "ad.datadoghq.com/listener.checks" $check) }}
             {{ end }}
-            {{ $_ := set $spec "values" $values }}
+            {{ if or $controller $scaleSet }}{{ $_ := set $spec "values" $values }}{{ end }}
             {{ end }}
             ---
             apiVersion: arc.trogonstack.github.io/v1alpha1

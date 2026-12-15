@@ -14,6 +14,7 @@ This cluster-scoped API requires Crossplane 2.5 or later. Restrict it to platfor
 | `components[]` | Set `kind`, `namespace`, `name` and the child request's `spec`. Names must be unique within each namespace. Declare the namespace first. |
 | `githubApp` | Create one ExternalSecret in a declared namespace. Use the same name in `github.secretRef.name` for a typed pool or `values.githubConfigSecret` for a legacy scale set. |
 | `caBundle` | Read a public PEM bundle from the named ConfigMap and key on this cluster. Select recipients with `namespaces[].trustCA`. |
+| `opentelemetry` | Enable [Collector discovery and metric mapping](arc-telemetry.md) for managed ARC components. |
 | `datadog` | Configure controller and listener metrics, optional network access and optional monitors. |
 
 Use an unused name for each managed object. An existing namespace can contain independently managed resources. Leave out every component already reconciled elsewhere. Creating a request with the same name can take ownership or cause repeated conflicts. A managed namespace cannot be switched to existing or removed from the list.
@@ -47,6 +48,12 @@ Install External Secrets Operator with the `external-secrets.io/v1` API and auth
 Provide a complete trust bundle, including required public roots, outside the distribution targets. Each recipient gets ConfigMap `ca-certificates` with key `ca-certificates.crt`. The installation sets `caConfigMapName` for selected build and cache services. Configure the controller and listener mounts in chart values as in the example. Job images and Docker daemons have their own trust stores. After CA rotation check the mounted file and restart workloads that cache roots.
 
 ## Metrics and alerts
+
+### OpenTelemetry
+
+Use the [Collector configuration and metric contract](arc-telemetry.md) for
+standard CI/CD worker counts over OTLP. Select the same controller namespace
+for every scraper.
 
 ### Datadog
 

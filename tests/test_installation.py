@@ -40,6 +40,73 @@ def runner_pool_installation(name="runner-pool"):
 
 
 class InstallationTests(unittest.TestCase):
+    def assert_worker_checks(self, checks, *, legacy=False):
+        custom, *workers = checks["openmetrics"]["instances"]
+        self.assertEqual(custom["namespace"], "arc")
+        self.assertIn("arc_installation:ci", custom["tags"])
+        states = {}
+        for instance in workers:
+            self.assertEqual(instance["namespace"], "cicd")
+            self.assertEqual(
+                instance["openmetrics_endpoint"], "http://%%host%%:8080/metrics"
+            )
+            (mapping,) = instance["metrics"]
+            ((source, metric),) = mapping.items()
+            self.assertEqual(metric, "worker.count")
+            (state,) = set(instance["tags"]) - {"arc_installation:ci"}
+            states[source] = state
+        self.assertEqual(
+            states,
+            {
+                "gha_idle_runners": "cicd.worker.state:available",
+                "gha_busy_runners": "cicd.worker.state:busy",
+            },
+        )
+        aliases = {k: v for m in custom["metrics"] for k, v in m.items() if k in states}
+        self.assertEqual(
+            aliases,
+            {"gha_busy_runners": "runners.busy", "gha_idle_runners": "runners.idle"}
+            if legacy
+            else {},
+        )
+
+    def test_collector_only_needs_labels_and_scrape_access(self):
+        request = runner_pool_installation()
+        spec = request["spec"]
+        spec["namespaces"].append(
+            {
+                "name": "arc-systems",
+                "mode": "Existing",
+                "network": {"publicEgress": "None"},
+            }
+        )
+        spec["opentelemetry"] = {
+            "controllerNamespace": "arc-systems",
+            "agentNamespace": "telemetry",
+            "agentLabels": {"app": "collector"},
+            "manageAgentEgress": True,
+        }
+        _, initial = render_request(PACKAGE, request)
+        rules = {
+            r["metadata"]["name"]: r for r in initial if r["kind"] == "NetworkPolicy"
+        }
+        self.assertIn("ci-opentelemetry-scrape", rules)
+        self.assertEqual(
+            rules["ci-opentelemetry-scraper-egress"]["metadata"]["namespace"],
+            "telemetry",
+        )
+        _, items = render_request(PACKAGE, request, observed=ready(initial))
+        self.assertFalse(
+            any(r["kind"] in ("PodMonitor", "DatadogMonitor") for r in items)
+        )
+        child = next(r for r in items if r["kind"] == "ARCRunnerPool")
+        self.assertEqual(child["spec"]["monitoring"], {"installation": "ci"})
+        _, (release,) = render_request(PACKAGES / "arc", child, "runner-pool")
+        self.assertEqual(
+            release["spec"]["forProvider"]["values"]["listenerTemplate"]["metadata"],
+            {"labels": {"arc.trogonstack.github.io/installation": "ci"}},
+        )
+
     def test_runner_pool_waits_for_controller_and_inherits_monitoring(self):
         request = runner_pool_installation()
         spec = request["spec"]
@@ -76,10 +143,9 @@ class InstallationTests(unittest.TestCase):
         self.assertEqual(
             pool["spec"]["providerConfigRef"]["name"], provider["metadata"]["name"]
         )
-        self.assertEqual(
-            pool["spec"],
-            dict(component["spec"], monitoring={"installation": "ci", "datadog": True}),
-        )
+        monitoring = pool["spec"]["monitoring"]
+        self.assertEqual(monitoring["installation"], "ci")
+        self.assertEqual(pool["spec"], dict(component["spec"], monitoring=monitoring))
         _, (release,) = render_request(PACKAGES / "arc", pool, "runner-pool")
         chart = chart_objects(release)
         scale_set = next(r for r in chart if r["kind"] == "AutoscalingRunnerSet")
@@ -92,9 +158,7 @@ class InstallationTests(unittest.TestCase):
             ],
         )
         checks = json.loads(metadata["annotations"]["ad.datadoghq.com/listener.checks"])
-        self.assertIn(
-            "arc_installation:ci", checks["openmetrics"]["instances"][0]["tags"]
-        )
+        self.assert_worker_checks(checks)
 
         ready(pools)
         pool["status"]["conditions"].append({"type": "Synced", "status": "False"})
@@ -257,9 +321,7 @@ class InstallationTests(unittest.TestCase):
         checks = json.loads(
             listener["metadata"]["annotations"]["ad.datadoghq.com/listener.checks"]
         )
-        self.assertIn(
-            "arc_installation:ci", checks["openmetrics"]["instances"][0]["tags"]
-        )
+        self.assert_worker_checks(checks, legacy=True)
         self.assertEqual(
             values["template"]["spec"]["volumes"][0]["hostPath"]["path"],
             components["ARCBuildKit"]["hostPath"] + "/run",

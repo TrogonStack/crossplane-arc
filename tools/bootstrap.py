@@ -186,7 +186,8 @@ def requested_permissions(requests, definitions):
             if spec["prometheus"].get("alerts"):
                 parent.add("prometheusrules")
         if any(
-            spec.get(k, {}).get("manageAgentEgress") for k in ("datadog", "prometheus")
+            spec.get(k, {}).get("manageAgentEgress")
+            for k in ("datadog", "prometheus", "opentelemetry")
         ):
             parent.add("networkpolicies")
 

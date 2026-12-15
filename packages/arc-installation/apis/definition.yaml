@@ -35,6 +35,8 @@ spec:
                   message: To retire the final component while keeping the installation, set allowEmptyComponents explicitly.
                 - rule: "!has(self.prometheus) || !has(self.datadog) || self.prometheus.controllerNamespace == self.datadog.controllerNamespace"
                   message: Both scrapers must use the same controller namespace.
+                - rule: "!has(self.opentelemetry) || ((!has(self.datadog) || self.datadog.controllerNamespace == self.opentelemetry.controllerNamespace) && (!has(self.prometheus) || self.prometheus.controllerNamespace == self.opentelemetry.controllerNamespace))"
+                  message: Scrapers must target the same controller namespace.
                 - rule: "!has(self.datadog) || !has(self.datadog.pendingRunnerThreshold) || has(self.datadog.alertMessage)"
                   message: Datadog pending alerts require an alert message.
                 - rule: "!has(self.caBundle) || self.namespaces.exists(n, has(n.trustCA) && n.trustCA)"
@@ -168,6 +170,23 @@ spec:
                         installationId:
                           type: string
                           pattern: '^[1-9][0-9]*$'
+                opentelemetry:
+                  type: object
+                  required: [controllerNamespace, agentNamespace, agentLabels]
+                  properties:
+                    controllerNamespace:
+                      type: string
+                      minLength: 1
+                    agentNamespace:
+                      type: string
+                      minLength: 1
+                    agentLabels:
+                      type: object
+                      minProperties: 1
+                      additionalProperties:
+                        type: string
+                    manageAgentEgress:
+                      type: boolean
                 datadog:
                   type: object
                   required: [controllerNamespace, agentNamespace, agentLabels]
