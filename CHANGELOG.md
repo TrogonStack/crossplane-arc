@@ -1,0 +1,19 @@
+# Changelog
+
+## 0.1.0 (2026-12-15)
+
+
+### Features
+
+* enable portable ARC runner deployments ([#2](https://github.com/TrogonStack/crossplane-arc/issues/2)) ([a3d3f05](https://github.com/TrogonStack/crossplane-arc/commit/a3d3f059b5ae200b640433595d555dcc0d2c8298))
+* install ARC packages together and reuse shared dependencies ([#5](https://github.com/TrogonStack/crossplane-arc/issues/5)) ([0851d8d](https://github.com/TrogonStack/crossplane-arc/commit/0851d8d0d40e5368ab8116b06410c69c5c1547c0))
+* publish public ARC packages to GHCR and Upbound ([#9](https://github.com/TrogonStack/crossplane-arc/issues/9)) ([66da36f](https://github.com/TrogonStack/crossplane-arc/commit/66da36f0caf5bcb3a299b4f872114421dae9e725))
+* publish the ARC configuration bundle to private GHCR on release ([#7](https://github.com/TrogonStack/crossplane-arc/issues/7)) ([c5effa7](https://github.com/TrogonStack/crossplane-arc/commit/c5effa7ca6174a8dbcca4a7fd654db1453fc6146))
+* support ARC on existing clusters with optional EKS capacity ([#3](https://github.com/TrogonStack/crossplane-arc/issues/3)) ([dffa9d5](https://github.com/TrogonStack/crossplane-arc/commit/dffa9d529471a9376ab2eab2de3c4688153f2734))
+* support shared and dedicated ARC installations ([#4](https://github.com/TrogonStack/crossplane-arc/issues/4)) ([9841035](https://github.com/TrogonStack/crossplane-arc/commit/9841035aad5899cb8a4c46294c833f06af3d00f4))
+
+
+### Bug Fixes
+
+* identify the copyright holder ([#1](https://github.com/TrogonStack/crossplane-arc/issues/1)) ([5f26bba](https://github.com/TrogonStack/crossplane-arc/commit/5f26bba9223f9e086a30475f2d589bbd6d9a5465))
+* make Upbound publishing opt-in ([#10](https://github.com/TrogonStack/crossplane-arc/issues/10)) ([0f25e99](https://github.com/TrogonStack/crossplane-arc/commit/0f25e99121b8f9d4a922e8dbaef1872fadb2309f))
