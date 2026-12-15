@@ -95,9 +95,9 @@ listener namespace. Do not put keys or credentials in either ConfigMap.
 Under `ARCInstallation`, use `kind: ARCRunnerPool` with the same component
 spec. The installation manages listener monitoring. A standalone pool can
 supply `monitoring.installation` for the listener label. Enable listener metrics
-on the controller when scraping. A new installation requires
-[`spec.opentelemetry`](arc-telemetry.md) even when using Datadog. Set
-`opentelemetry: {mode: Disabled}` to opt out of OpenTelemetry.
+on the controller when scraping. By default, the installation labels
+listeners for discovery by an [existing Collector](arc-telemetry.md#existing-collector).
+Set `opentelemetry: {mode: Disabled}` to opt out of OpenTelemetry.
 Reserve `monitoring.listenerAnnotations` for the
 installation's generated discovery check. Limit writes to trusted operators
 because the monitoring agent interprets that check.

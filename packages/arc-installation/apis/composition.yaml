@@ -245,12 +245,16 @@ spec:
           template: |
             {{ $xr := getCompositeResource . }}
             {{ $s := deepCopy $xr.spec }}
-            {{ if eq $s.opentelemetry.mode "Disabled" }}{{ $_ := unset $s "opentelemetry" }}{{ end }}
-            {{ with $s.opentelemetry }}
-            {{ $otel := . }}
-            {{ $mode := default (ternary "Existing" "Managed" (hasKey . "agentLabels")) .mode }}
-            {{ if and (eq $mode "Managed") (not .endpoint) }}{{ fail "Managed collection requires an OTLP endpoint" }}{{ end }}
-            {{ $namespace := default "" .controllerNamespace }}
+            {{ $otel := $s.opentelemetry | default dict }}
+            {{ $mode := default "Existing" $otel.mode }}
+            {{ if ne (eq $mode "Managed") (hasKey $otel "endpoint") }}
+            {{ fail "Set both mode Managed and an OTLP endpoint to provision a Collector" }}
+            {{ end }}
+            {{ if and (eq $mode "Existing") (or $otel.agentNamespace $otel.agentLabels $otel.manageAgentEgress) (not (and $otel.agentNamespace $otel.agentLabels)) }}
+            {{ fail "Existing Collector policies require agentNamespace and agentLabels" }}
+            {{ end }}
+            {{ if or (eq $mode "Managed") (and (eq $mode "Existing") $otel.agentLabels) }}
+            {{ $namespace := default "" $otel.controllerNamespace }}
             {{ range $s.components }}
             {{ $target := "" }}
             {{ if eq .kind "ARCController" }}
@@ -273,6 +277,8 @@ spec:
             kind: Context
             data:
               arcTelemetry: {{ $otel | mustToJson }}
+            {{ else }}
+            {{ $_ := unset $s "opentelemetry" }}
             {{ end }}
             {{ $id := $xr.metadata.name }}
             {{ range $backend := list "datadog" "prometheus" "opentelemetry" }}
@@ -287,9 +293,6 @@ spec:
             {{ $external := and (eq $backend "opentelemetry") (eq .mode "Existing") }}
             {{ if and (not $external) (not (hasKey $ns .controllerNamespace)) }}{{ fail "Declare the namespace watched for controller metrics" }}{{ end }}
             {{ $isolated := hasKey (get $ns .controllerNamespace | default dict) "network" }}
-            {{ if and $external (or $isolated .manageAgentEgress) (not (and .agentNamespace .agentLabels)) }}
-            {{ fail "Existing Collector policies require agentNamespace and agentLabels" }}
-            {{ end }}
             {{ if eq $backend "opentelemetry" }}
             {{ $targets = dict "matchLabels" (dict "arc.trogonstack.github.io/installation" $id) }}
             {{ if eq .mode "Managed" }}
@@ -681,7 +684,11 @@ spec:
           template: |
             {{ $xr := getCompositeResource . }}
             {{ $s := deepCopy $xr.spec }}
-            {{ $_ := set $s "opentelemetry" .context.arcTelemetry }}
+            {{ if eq $s.opentelemetry.mode "Disabled" }}
+            {{ $_ := unset $s "opentelemetry" }}
+            {{ else }}
+            {{ $_ := set $s "opentelemetry" (default (dict "mode" "Existing") $s.opentelemetry) }}
+            {{ end }}
             {{ $namespaces := dict }}
             {{ range $s.namespaces }}{{ $_ := set $namespaces .name . }}{{ end }}
             {{ $builders := dict }}
@@ -726,7 +733,7 @@ spec:
             {{ end }}
             {{ if or $s.prometheus $s.datadog $s.opentelemetry }}
             {{ range list $s.prometheus $s.datadog $s.opentelemetry }}
-            {{ if and . (ne $spec.controllerServiceAccount.namespace .controllerNamespace) }}{{ fail "Listener and monitoring namespaces must match" }}{{ end }}
+            {{ if and . .controllerNamespace (ne $spec.controllerServiceAccount.namespace .controllerNamespace) }}{{ fail "Listener and monitoring namespaces must match" }}{{ end }}
             {{ end }}
             {{ $_ := set $spec "monitoring" (dict "installation" $xr.metadata.name) }}
             {{ end }}
@@ -750,11 +757,11 @@ spec:
             {{ $values := $spec.values | default dict }}
             {{ $label := dict "arc.trogonstack.github.io/installation" $xr.metadata.name }}
             {{ if $controller }}
-            {{ if ne .namespace $scraper.controllerNamespace }}{{ fail "Controller and monitoring namespaces must match" }}{{ end }}
+            {{ if and $scraper.controllerNamespace (ne .namespace $scraper.controllerNamespace) }}{{ fail "Controller and monitoring namespaces must match" }}{{ end }}
             {{ $settings := dict "controllerManagerAddr" ":8080" "listenerAddr" ":8080" "listenerEndpoint" "/metrics" }}
             {{ $_ := mustMergeOverwrite $values (dict "metrics" $settings "podLabels" $label) }}
             {{ else }}
-            {{ if ne $values.controllerServiceAccount.namespace $scraper.controllerNamespace }}{{ fail "Listener and monitoring namespaces must match" }}{{ end }}
+            {{ if and $scraper.controllerNamespace (ne $values.controllerServiceAccount.namespace $scraper.controllerNamespace) }}{{ fail "Listener and monitoring namespaces must match" }}{{ end }}
             {{ $_ := mustMergeOverwrite $values (dict "listenerTemplate" (dict "metadata" (dict "labels" $label))) }}
             {{ end }}
             {{ $_ := set $spec "values" $values }}

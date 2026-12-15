@@ -40,7 +40,7 @@ class CollectorSchemaTests(unittest.TestCase):
         if not valid:
             self.assertIn("1 failure cases", result.stdout)
 
-    def test_examples_declare_their_telemetry_choice(self):
+    def test_installation_examples(self):
         for name in ("managed-telemetry", "installation", "shared-controller"):
             with self.subTest(example=name):
                 source = PACKAGE / f"examples/{name}.yaml.tmpl"
@@ -48,8 +48,9 @@ class CollectorSchemaTests(unittest.TestCase):
 
     def test_supported_modes(self):
         for settings in (
-            ENDPOINT_ONLY,
+            {},
             {"mode": "Existing"},
+            dict(ENDPOINT_ONLY, mode="Managed"),
             {"mode": "Disabled"},
             LEGACY_EXISTING,
             EXISTING,
@@ -59,13 +60,13 @@ class CollectorSchemaTests(unittest.TestCase):
             with self.subTest(settings=settings):
                 self.validate(settings, True)
 
-    def test_only_arc_workloads_require_a_destination_or_explicit_choice(self):
-        self.validate(None, False)
+    def test_installations_need_no_scraper_settings(self):
+        self.validate(None, True)
         self.validate(None, True, services_only=True)
 
     def test_settings_cannot_cross_ownership_boundaries(self):
         for settings in (
-            {},
+            ENDPOINT_ONLY,
             {"mode": "Managed", "controllerNamespace": "arc-systems"},
             {"mode": "Existing", "agentNamespace": "telemetry"},
             {"mode": "Existing", "manageAgentEgress": True},

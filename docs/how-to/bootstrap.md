@@ -8,20 +8,23 @@ For clusters using the [bundle Configuration](install-package.md), use the packa
 
 Start with one of these requests and edit a local copy.
 
-- [Controller and restricted pool with OpenTelemetry](../../packages/arc-installation/examples/managed-telemetry.yaml.tmpl) creates a controller, pool and dedicated Collector in existing namespaces. Supply the OTLP endpoint, GitHub repository and Secret reference. Verify the controller name, service account and pool name are unused.
+- [Controller and restricted pool with a dedicated Collector](../../packages/arc-installation/examples/managed-telemetry.yaml.tmpl) creates a controller, pool and dedicated Collector in existing namespaces. Supply the OTLP endpoint, GitHub repository and Secret reference. Verify the controller name, service account and pool name are unused.
 - [Restricted runner pool](../../packages/arc/examples/runner-pool.yaml.tmpl) uses a shared controller and a dedicated runner namespace. Start here for new pools.
 - [Shared controller](../../packages/arc-installation/examples/shared-controller.yaml.tmpl) adds one pool with a distinct name and a maximum of one runner. The namespace, controller, Secret and worker capacity already exist.
 - [Complete installation](../../packages/arc-installation/examples/installation.yaml.tmpl) creates dedicated namespaces, a controller and services. Replace the example network ranges, certificate source, storage, GitHub settings and monitoring inputs. Remove integrations you do not use. [Installation reference](../reference/arc-installation.md)
 
 Use a distinct owner for each resource. Inventory Helm releases, cluster APIs, service accounts, namespaces, PVCs and AWS identifiers before choosing names. An existing Helm release can be modified or removed by a second reconciler.
 
-Choose [OpenTelemetry settings](../reference/arc-telemetry.md) before
-rendering a new `ARCInstallation` with a controller or pool. The shared
-controller and complete examples explicitly opt out with
-`opentelemetry: {mode: Disabled}`. Replace that block with your OTLP endpoint
-for a managed scraper or set `mode: Existing` to configure your own scraper. For a managed scraper with
-the shared controller example, also add `{name: arc-systems, mode: Existing}`
-to `spec.namespaces`. Remove the complete example's `datadog` block if
+The shared controller example uses the default [existing Collector](../reference/arc-telemetry.md#existing-collector)
+mode. Have the controller owner enable listener metrics. Configure your
+Collector to scrape ARC and allow access on TCP 8080. The installation
+leaves network access unchanged unless you supply scraper selectors.
+
+If you need a [dedicated Collector](../reference/arc-telemetry.md#managed-collector),
+set `mode: Managed` and `endpoint` under `spec.opentelemetry`. For the shared
+controller example, also add `{name: arc-systems, mode: Existing}` to
+`spec.namespaces`. The complete example uses Datadog and explicitly opts
+out with `opentelemetry: {mode: Disabled}`. Remove its `datadog` block if
 you plan to send the same metrics to Datadog over OTLP.
 
 ## Render the platform inputs
@@ -60,7 +63,7 @@ For [typed pools](../reference/runner-pool.md), the access phase emits the [revi
 1. For new cache storage, use [EKSARCActionsCache](../reference/eks-arc-cache.md) and verify the identity association before starting the cache server. Use separate renders per target cluster when AWS requests live on a management cluster.
 1. Sync the edited installation. Check `status.components`, then verify the listener, a real job and the [selected services](../reference/arc-services.md). Inspect [Helm recovery status](../reference/docker-and-karpenter.md#helm-failure-recovery) if a child stalls.
 
-If you enabled OpenTelemetry, verify that the Collector discovers the
+If you use OpenTelemetry, verify that the Collector discovers the
 listener. Run a job long enough to span a scrape interval and check
 `cicd.worker.count` in the destination for the expected installation and
 scale set. Confirm that the busy count rises and returns to zero on an

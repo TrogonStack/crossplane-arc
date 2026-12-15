@@ -192,7 +192,13 @@ class InstallationTests(unittest.TestCase):
         self.assertEqual([r["kind"] for r in namespaces], ["Namespace"])
         _, items = render_request(PACKAGE, request, observed=ready(namespaces))
         pool = next(r for r in items if r["kind"] == "ARCRunnerPool")
-        self.assertEqual(pool["spec"], request["spec"]["components"][0]["spec"])
+        self.assertEqual(
+            pool["spec"],
+            dict(
+                request["spec"]["components"][0]["spec"],
+                monitoring={"installation": "ci"},
+            ),
+        )
 
     def test_existing_cluster_only_gets_the_requested_pool(self):
         request = example()
@@ -206,8 +212,32 @@ class InstallationTests(unittest.TestCase):
         _, resources = render_request(PACKAGE, request)
         (pool,) = resources
         self.assertEqual(pool["kind"], "ARCRunnerScaleSet")
+        metadata = pool["spec"]["values"]["listenerTemplate"].pop("metadata")
+        self.assertEqual(
+            metadata, {"labels": {"arc.trogonstack.github.io/installation": "ci"}}
+        )
         self.assertEqual(pool["spec"], runner["spec"])
         self.assertEqual(pool["metadata"]["namespace"], runner["namespace"])
+
+    def test_default_discovery_does_not_require_a_single_controller_namespace(self):
+        request = runner_pool_installation()
+        pool = request["spec"]["components"][0]
+        pool["spec"]["controllerServiceAccount"]["namespace"] = "shared-systems"
+        request["spec"]["namespaces"].append(
+            {"name": "arc-systems", "mode": "Existing"}
+        )
+        request["spec"]["components"].append(example()["spec"]["components"][0])
+        _, initial = render_request(PACKAGE, request)
+        _, resources = render_request(PACKAGE, request, observed=ready(initial))
+        children = {item["kind"]: item["spec"] for item in resources}
+        self.assertCountEqual(children, ["ARCController", "ARCRunnerPool"])
+        self.assertEqual(
+            children["ARCController"]["values"]["podLabels"],
+            {"arc.trogonstack.github.io/installation": "ci"},
+        )
+        self.assertEqual(
+            children["ARCRunnerPool"]["monitoring"], {"installation": "ci"}
+        )
 
     def test_github_app_with_a_separate_private_key_record(self):
         request = example()

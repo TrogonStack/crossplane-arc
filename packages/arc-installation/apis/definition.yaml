@@ -35,13 +35,6 @@ spec:
                   message: To retire the final component while keeping the installation, set allowEmptyComponents explicitly.
                 - rule: "!has(self.prometheus) || !has(self.datadog) || self.prometheus.controllerNamespace == self.datadog.controllerNamespace"
                   message: Both scrapers must use the same controller namespace.
-                - rule: >-
-                    has(self.opentelemetry) ||
-                    !self.components.exists(c, c.kind in ['ARCController', 'ARCRunnerPool', 'ARCRunnerScaleSet']) ||
-                    (oldSelf.hasValue() && !has(oldSelf.value().opentelemetry) &&
-                    oldSelf.value().components.exists(c, c.kind in ['ARCController', 'ARCRunnerPool', 'ARCRunnerScaleSet']))
-                  optionalOldSelf: true
-                  message: Set opentelemetry.endpoint for automatic ARC metrics, mode Existing for your own scraper or mode Disabled to opt out.
                 - rule: "!has(self.opentelemetry) || !has(self.opentelemetry.controllerNamespace) || ((!has(self.datadog) || self.datadog.controllerNamespace == self.opentelemetry.controllerNamespace) && (!has(self.prometheus) || self.prometheus.controllerNamespace == self.opentelemetry.controllerNamespace))"
                   message: Scrapers must target the same controller namespace.
                 - rule: "!has(self.datadog) || !has(self.datadog.pendingRunnerThreshold) || has(self.datadog.alertMessage)"
@@ -179,25 +172,26 @@ spec:
                           pattern: '^[1-9][0-9]*$'
                 opentelemetry:
                   type: object
-                  description: Supply a TLS OTLP endpoint for automatic collection, reuse an Existing scraper or explicitly opt out with Disabled.
+                  default: {mode: Existing}
+                  description: Expose ARC metrics for an existing scraper. Only Managed provisions a Collector.
                   x-kubernetes-validations:
-                    - rule: "!has(self.mode) || self.mode != 'Disabled' || !has(self.controllerNamespace)"
+                    - rule: "self.mode != 'Disabled' || !has(self.controllerNamespace)"
                       message: Disabled does not accept a controller namespace.
                     - rule: "has(self.agentNamespace) == has(self.agentLabels)"
                       message: Provide both agentNamespace and agentLabels for scrape policies.
                     - rule: "!has(self.manageAgentEgress) || has(self.agentLabels)"
                       message: Agent egress management requires the existing scraper's namespace and labels.
-                    - rule: "!has(self.mode) || self.mode == 'Existing' || !has(self.agentLabels)"
+                    - rule: "self.mode == 'Existing' || !has(self.agentLabels)"
                       message: Only Existing accepts agent settings.
-                    - rule: "has(self.endpoint) == (has(self.mode) ? self.mode == 'Managed' : !has(self.agentLabels))"
-                      message: Provide an OTLP endpoint only for managed collection, which is the default.
+                    - rule: "has(self.endpoint) == (self.mode == 'Managed')"
+                      message: Set both mode Managed and an OTLP endpoint to provision a Collector.
                     - rule: "has(self.endpoint) || (!has(self.caConfigMapRef) && !has(self.clusterDomain))"
                       message: Only managed collection accepts exporter and DNS settings.
                   properties:
                     mode:
                       type: string
                       enum: [Disabled, Existing, Managed]
-                      description: Defaults to Managed. Legacy agent selectors without a mode retain Existing behavior.
+                      default: Existing
                     controllerNamespace:
                       type: string
                       maxLength: 63
