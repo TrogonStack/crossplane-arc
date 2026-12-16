@@ -19,6 +19,84 @@ def watch(*events):
 
 
 class RunnerStatusTests(unittest.TestCase):
+    def observe(self, spec, *conditions):
+        pod = {
+            "kind": "Pod",
+            "metadata": {"uid": "worker-a", "labels": {"other": "omit-me"}},
+            "spec": spec,
+            "status": {"conditions": conditions},
+        }
+        result = watch({"type": "ADDED", "object": pod})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("omit-me", result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def test_capacity_before_container_status_exists(self):
+        limits = {"cpu": "4", "memory": "10Gi", "ephemeral-storage": "40Gi"}
+        requests = {"cpu": "500m", "memory": "2Gi"}
+        runner = {"limits": {**limits, "example.org/other": "1"}}
+        spec = {
+            "containers": [
+                {"name": "runner", "resources": runner},
+                {"name": "omit-me", "resources": {"limits": limits}},
+            ],
+            "initContainers": [
+                {"name": "init-dind-externals"},
+                {"name": "dind", "resources": {"requests": requests}},
+            ],
+        }
+        report = self.observe(spec)
+        self.assertEqual(report["uid"], "worker-a")
+        self.assertEqual(
+            report["resources"],
+            {
+                "runner": {"requests": {}, "limits": limits},
+                "dind": {"requests": requests, "limits": {}},
+                "init-dind-externals": {"requests": {}, "limits": {}},
+            },
+        )
+
+    def test_only_failed_scheduling_marks_a_pod_unschedulable(self):
+        failed = {
+            "type": "PodScheduled",
+            "status": "False",
+            "reason": "Unschedulable",
+            "message": "omit-me",
+        }
+        self.assertTrue(self.observe({}, {"type": "Ready"}, failed)["unschedulable"])
+        self.assertFalse(self.observe({})["unschedulable"])
+        for change in ({"type": "Ready"}, {"status": "True"}, {"reason": "omit-me"}):
+            with self.subTest(change=change):
+                self.assertFalse(
+                    self.observe({}, {**failed, **change})["unschedulable"]
+                )
+
+    def test_only_runner_disk_mount_reports_tool_storage(self):
+        mount = {"name": "arc-tools", "mountPath": "/home/runner/arc-tools"}
+        volume = {"name": "arc-tools", "emptyDir": {"sizeLimit": "40Gi"}}
+        runner = {"name": "runner", "volumeMounts": [mount]}
+        spec = {"containers": [runner], "volumes": [{"name": "omit-me"}, volume]}
+        self.assertEqual(self.observe(spec)["toolStorageLimit"], "40Gi")
+        tmpfs = {"medium": "Memory", "sizeLimit": "1Gi"}
+        wrong_path = dict(mount, mountPath="/other")
+        wrong_name = dict(mount, name="omit-me")
+        shared = {"name": "omit-me", "volumeMounts": [wrong_path]}
+        for change in (
+            {"volumes": []},
+            {"volumes": [dict(volume, emptyDir={})]},
+            {"volumes": [dict(volume, emptyDir=tmpfs)]},
+            {"volumes": [dict(volume, name="omit-me")]},
+            {"containers": [dict(runner, name="dind")]},
+            {"containers": [dict(runner, volumeMounts=[wrong_path])]},
+            {"containers": [dict(runner, volumeMounts=[wrong_name])]},
+            {"containers": [dict(runner, volumeMounts=[dict(mount, readOnly=True)])]},
+            {"containers": [runner, shared]},
+            {"initContainers": [shared]},
+            {"ephemeralContainers": [shared]},
+        ):
+            with self.subTest(change=change):
+                self.assertIsNone(self.observe({**spec, **change})["toolStorageLimit"])
+
     def test_runner_and_sidecar_terminations(self):
         pod = {
             "kind": "Pod",

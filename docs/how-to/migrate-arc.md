@@ -27,7 +27,17 @@ kubectl --context "${CONTEXT:?}" get pods -n "${NAMESPACE:?}" \
   jq --unbuffered -c -f tools/runner-status.jq
 ```
 
-Match the job's runner name to `pod`. Inspect `terminated` and `lastTerminated`
-on the runner and Docker sidecar. The report omits messages, logs and
-environment variables. A deleted pod with no termination status leaves the
-cause unknown. Stop the watch with Ctrl+C.
+Match the job's runner name to `pod`. Compare `uid` across attempts to
+confirm that a cache restore ran on a different pod. Stop the watch with
+Ctrl+C. The report omits messages, logs and environment variables.
+
+- If `unschedulable` is true, check worker capacity, selectors and taints.
+  The scheduler may still find a node on a later attempt.
+- Compare `resources` with the expected requests and limits for each
+  container. For [ephemeral tool storage](../reference/runner-pool.md#ephemeral-tool-storage),
+  check `toolStorageLimit` against the runner's ephemeral storage limit.
+  The report shows the limit only for a disk-backed `arc-tools` volume
+  mounted read-write by the runner alone. These fields describe the
+  admitted pod spec. Check actual usage separately.
+- Inspect `terminated` and `lastTerminated` on the runner and Docker sidecar.
+  A deleted pod with no termination status leaves the cause unknown.
