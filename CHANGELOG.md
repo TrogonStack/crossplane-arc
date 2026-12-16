@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.3.0...crossplane-arc@v0.3.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* escape the reserved namespace field in installation CEL rules ([#15](https://github.com/TrogonStack/crossplane-arc/issues/15)) ([cb60fd4](https://github.com/TrogonStack/crossplane-arc/commit/cb60fd4388a88c58c740112ca4877ff111871fbf))
+
 ## [0.3.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.2.0...crossplane-arc@v0.3.0) (2026-12-16)
 
 
