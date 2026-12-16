@@ -13,3 +13,21 @@ same release.
 1. After the new pool is stable and the original has no queued or running jobs, retire the original through its owner. Wait for Helm cleanup before removing unused provider grants or patch ConfigMaps. Retain grants used by other releases.
 
 Use `EKSARCCluster` to provision a new cluster. An infrastructure ownership transfer for an existing cluster starts with read-only discovery and a separate adoption plan. [Crossplane resource import](https://docs.crossplane.io/latest/guides/import-existing-resources/)
+
+## Capture runner terminations
+
+For either `ARCRunnerScaleSet` or `ARCRunnerPool`, start this read-only watch
+from the repository root before the job. Set `CONTEXT`, `NAMESPACE` and
+`POOL` to the cluster context, runner namespace and scale set name.
+
+```bash
+set -o pipefail
+kubectl --context "${CONTEXT:?}" get pods -n "${NAMESPACE:?}" \
+  -l "actions.github.com/scale-set-name=${POOL:?}" -w --output-watch-events -o json |
+  jq --unbuffered -c -f tools/runner-status.jq
+```
+
+Match the job's runner name to `pod`. Inspect `terminated` and `lastTerminated`
+on the runner and Docker sidecar. The report omits messages, logs and
+environment variables. A deleted pod with no termination status leaves the
+cause unknown. Stop the watch with Ctrl+C.
