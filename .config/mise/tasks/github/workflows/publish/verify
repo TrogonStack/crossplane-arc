@@ -8,4 +8,4 @@ release_python -m unittest discover -s tests -p 'test_*.py' \
   -k UmbrellaTests -k PackageInstallTests -k ReleaseTests \
   -k CollectorSchemaTests -k InstallationTelemetryTests \
   -k PoolDefaultsTests -k PoolBudgetTests -k PoolCacheTests -k PoolSchemaTests \
-  -k RunnerStatusTests -k ControllerPodTests -v
+  -k RunnerStatusTests -k RunnerGroupTests -k ControllerPodTests -v
