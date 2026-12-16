@@ -44,8 +44,14 @@ spec:
             {{ if or $installation.metadata.deletionTimestamp (and $previous (ne $previous $owner)) }}
             {{ fail "Installation was removed or replaced. Create a separate pool" }}
             {{ end }}
-            {{ if and (not $release) (or (ne (getResourceCondition "Ready" $installation).Status "True") (ne (getResourceCondition "Synced" $installation).Status "True")) }}
-            {{ fail "Wait for the referenced ARCInstallation to be Ready and Synced" }}
+            {{ if not $release }}
+            {{ $generation := int64 $installation.metadata.generation }}
+            {{ range $type := list "Ready" "Synced" }}
+            {{ $condition := getResourceCondition $type $installation }}
+            {{ if or (le $generation 0) (ne $condition.Status "True") (ne $condition.ObservedGeneration $generation) }}
+            {{ fail "Wait for the referenced ARCInstallation to be Ready and Synced at its current generation" }}
+            {{ end }}
+            {{ end }}
             {{ end }}
             {{ $platform := $installation.spec }}
             {{ $defaults := $platform.poolDefaults }}

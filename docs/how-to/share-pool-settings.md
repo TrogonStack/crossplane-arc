@@ -24,8 +24,11 @@ An installation can also manage the controller through its normal components.
    that name is free. Keep [Helm access](../reference/runner-pool-rbac.md)
    under a stable platform owner. A pool cannot take over a provider from an
    older release.
-1. Sync the installation and wait for Ready and Synced. The installation
-   can have an empty component list when it provides pool defaults.
+1. Sync the installation. Before creating a pool's first Helm release,
+   Crossplane must report both `Ready=True` and `Synced=True` with
+   `observedGeneration` equal to the installation's `metadata.generation`.
+   You can still drain an existing pool while its installation reconciles.
+   The installation can have an empty component list when it provides pool defaults.
    Keep independently reconciled pools outside `components`.
 
 ## Register a pool
