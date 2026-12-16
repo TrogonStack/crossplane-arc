@@ -132,6 +132,13 @@ this pool as privileged. Never route untrusted pull requests here. Use
 a job-local BuildKit builder through Docker. Neither profile mounts a shared
 host builder socket.
 
+The `trusted-dind` runner and Docker daemon mount the same disk-backed
+`emptyDir` at `/home/runner/_work`. Docker resolves bind sources in the
+daemon's filesystem. For steps running directly on the runner, create
+temporary bind sources under that shared path, for example with
+`mktemp -d "$RUNNER_TEMP/build.XXXXXX"` when `RUNNER_TEMP` is inside it.
+The runner's `/tmp` and optional tool storage are private to the runner.
+
 The trusted runner receives its CPU limit in cores as `RUNNER_JOB_CPUS`.
 Whole-core limits use the Kubernetes Downward API. For limits expressed in
 millicores, the composition converts `1500m` to `"1.500"` to avoid rounding up.

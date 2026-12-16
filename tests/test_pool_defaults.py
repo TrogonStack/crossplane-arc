@@ -243,6 +243,17 @@ class PoolDefaultsTests(unittest.TestCase):
 
                     pod = expected["template"]["spec"]
                     (runner,) = pod["containers"]
+                    if docker:
+                        _, daemon = pod["initContainers"]
+                        self.assertEqual(daemon["name"], "dind")
+                        work = {"name": "work", "mountPath": "/home/runner/_work"}
+                        self.assertIn({"name": "work", "emptyDir": {}}, pod["volumes"])
+                        self.assertIn(work, runner["volumeMounts"])
+                        self.assertIn(work, daemon["volumeMounts"])
+                    else:
+                        self.assertFalse(pod.get("initContainers"))
+                        self.assertFalse(runner.get("volumeMounts"))
+
                     limit = runner["resources"]["limits"]["ephemeral-storage"]
                     pod.setdefault("volumes", []).append(
                         {"name": "arc-tools", "emptyDir": {"sizeLimit": limit}}
