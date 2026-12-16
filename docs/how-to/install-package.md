@@ -33,13 +33,31 @@ Use your edited request path. Sync the reviewed platform configuration first. Pr
 
 ## Install and verify
 
-1. Sync the archived `configuration.yaml` with native dependency resolution enabled. Keep its name stable across repeated syncs.
-1. Verify the native package lock against `release.json` and the [runtime inventory](../../packages/runtime-versions.yaml). Confirm one active package per source with the exact expected digest and no extra transitive dependencies. Require Installed and Healthy conditions and successful dependency resolution for every package before adoption. Wait for the ARC XRDs to become established. For upgrades, review child versions and existing constraints first. The package manager can require explicit dependency upgrades.
-1. Render the remaining permissions and namespaced configuration. Pass all requests sharing a permission set together. Replace the account with the actual Helm provider service account and set `--system-namespace` if needed.
+Sync the archived `configuration.yaml` with native dependency resolution enabled.
+Keep its name stable across repeated syncs. From the matching source revision,
+check the installed packages against the verified `release.json` and the
+[runtime inventory](../../packages/runtime-versions.yaml).
 
 ```sh
-kubectl get configurations.pkg.crossplane.io,providers.pkg.crossplane.io,functions.pkg.crossplane.io
-kubectl get locks.pkg.crossplane.io -o yaml
+set -o pipefail
+kubectl get configurations.pkg.crossplane.io,providers.pkg.crossplane.io,functions.pkg.crossplane.io,configurationrevisions.pkg.crossplane.io,providerrevisions.pkg.crossplane.io,functionrevisions.pkg.crossplane.io,locks.pkg.crossplane.io -o json |
+  python3 tools/check_install.py --release release.json --verify-installed
+```
+
+Wait for the check to pass before changing pools. Each package must report
+`Installed` and `Healthy`. Its current revision must be active, healthy, owned
+by that package and pinned to the same digest as the lock. The check also
+compares dependency constraints and counts. It ignores inactive revisions
+and unrelated lock entries. If reconciliation is in progress, collect a fresh
+inventory. If a mismatch persists, review the [upgrade pins](#upgrade-the-bundle-and-its-dependencies).
+
+The check uses the original package sources. Verify registry rewrites separately.
+Confirm that the ARC XRDs are established, then render the remaining permissions
+and namespaced configuration. Pass all requests sharing a permission set together.
+Replace the account with the actual Helm provider service account and set
+`--system-namespace` if needed.
+
+```sh
 kubectl get compositeresourcedefinitions.apiextensions.crossplane.io
 python3 tools/bootstrap.py permissions "$request"
 python3 tools/bootstrap.py configs "$request"

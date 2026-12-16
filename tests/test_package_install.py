@@ -1,8 +1,10 @@
 """Exercise the existing-cluster checks and package-only bootstrap phases."""
 
 import unittest
+from copy import deepcopy
+from unittest.mock import patch
 
-from tools import bootstrap, check_install
+from tools import bootstrap, check_install, release
 
 
 def package(kind, name, ref):
@@ -32,6 +34,193 @@ class PackageInstallTests(unittest.TestCase):
 
     def preflight(self, items):
         return check_install.check(items, self.release)
+
+    def installed_inventory(self):
+        api = "pkg.crossplane.io/v1"
+        counts = {
+            "crossplane-arc": 7,
+            "arc": 3,
+            "arc-installation": 2,
+            "arc-services": 1,
+        }
+        lock = {
+            "apiVersion": "pkg.crossplane.io/v1beta1",
+            "kind": "Lock",
+            "metadata": {"name": "lock"},
+            "packages": [],
+        }
+        items = {"lock": lock}
+        for ref, (kind, name) in self.targets.items():
+            source, digest = ref.split("@")
+            image = source.rsplit("/", 1)[1]
+            if kind == "Provider":
+                name = "platform-helm"
+            revision = f"{name}-current"
+            obj = package(kind, name, ref)
+            obj["apiVersion"] = api
+            obj["status"] = {
+                "currentRevision": revision,
+                "currentIdentifier": ref,
+                "conditions": [
+                    {"type": "Installed", "status": "True"},
+                    {"type": "Healthy", "status": "True"},
+                ],
+            }
+            items[image] = obj
+            status = {"conditions": [{"type": "RevisionHealthy", "status": "True"}]}
+            edges = []
+            if kind == "Configuration":
+                status.update(
+                    foundDependencies=counts[image], installedDependencies=counts[image]
+                )
+                metadata = release.package_metadata(image, self.release["digests"])
+                edges = metadata["spec"]["dependsOn"]
+                for edge in edges:
+                    edge["constraints"] = edge.pop("version")
+            else:
+                status["conditions"].append(
+                    {"type": "RuntimeHealthy", "status": "True"}
+                )
+            owner = {
+                "apiVersion": api,
+                "kind": kind,
+                "controller": True,
+                **obj["metadata"],
+            }
+            items[image + "-revision"] = {
+                "apiVersion": api,
+                "kind": kind + "Revision",
+                "metadata": {"name": revision, "ownerReferences": [owner]},
+                "spec": {"image": ref, "desiredState": "Active"},
+                "status": status,
+            }
+            lock["packages"].append(
+                {
+                    "apiVersion": api,
+                    "kind": kind,
+                    "name": revision,
+                    "source": source,
+                    "version": digest,
+                    "dependencies": edges,
+                }
+            )
+        lock["packages"].append(
+            {
+                "apiVersion": api,
+                "kind": "Provider",
+                "name": "unrelated-revision",
+                "source": "registry.example.org/platform/unrelated",
+                "version": "v1.0.0",
+                "dependencies": [],
+            }
+        )
+        return items
+
+    def verify_installed(self, inventory):
+        return check_install.check(
+            list(inventory.values()), self.release, verify_installed=True
+        )
+
+    def test_installed_graph_reuses_helm_and_ignores_inactive_revisions(self):
+        items = self.installed_inventory()
+        old = deepcopy(items["provider-helm-revision"])
+        old["metadata"]["name"] = "platform-helm-old"
+        old["spec"].update(
+            desiredState="Inactive", image="registry.example.org/old/helm:v1"
+        )
+        old.pop("status")
+        items["previous"] = old
+        self.assertEqual(len(self.verify_installed(items)), 8)
+
+    def assert_invalid_changes(self, items, *cases):
+        for case, target, changes in cases:
+            with (
+                self.subTest(case=case),
+                patch.dict(target, changes),
+                self.assertRaises(ValueError),
+            ):
+                self.verify_installed(items)
+
+    def test_installed_graph_requires_all_objects(self):
+        items = self.installed_inventory()
+        for missing in ("lock", "arc", "arc-revision"):
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                self.verify_installed(
+                    {k: obj for k, obj in items.items() if k != missing}
+                )
+
+    def test_installed_graph_requires_one_current_lock(self):
+        items = self.installed_inventory()
+        lock = items["lock"]
+        entries = lock["packages"]
+        arc = next(entry for entry in entries if entry["source"].endswith("/arc"))
+        edges = arc["dependencies"]
+        digest = "sha256:" + "f" * 64
+        self.assert_invalid_changes(
+            items,
+            ("duplicate lock", items, {"other": deepcopy(lock)}),
+            ("wrong name", lock["metadata"], {"name": "stale"}),
+            ("wrong API", lock, {"apiVersion": "pkg.crossplane.io/v1"}),
+            ("deleting lock", lock["metadata"], {"deletionTimestamp": "pending"}),
+            ("missing entry", lock, {"packages": [e for e in entries if e != arc]}),
+            ("duplicate entry", lock, {"packages": entries + [arc]}),
+            ("stale revision", arc, {"name": "arc-old"}),
+            ("digest", arc, {"version": digest}),
+            ("missing edge", arc, {"dependencies": edges[:-1]}),
+            ("duplicate edge", arc, {"dependencies": edges + [edges[0]]}),
+            ("wrong constraint", edges[0], {"constraints": digest}),
+            ("wrong dependency", edges[0], {"package": "registry.example.org/other"}),
+        )
+
+    def test_installed_status_and_dependency_counts_must_match(self):
+        items = self.installed_inventory()
+        package = items["arc"]
+        revision = items["crossplane-arc-revision"]
+        self.assert_invalid_changes(
+            items,
+            ("stale revision", package["status"], {"currentRevision": "stale"}),
+            ("wrong identifier", package["status"], {"currentIdentifier": self.helm}),
+            ("disabled resolver", package["spec"], {"skipDependencyResolution": True}),
+            ("disabled revision", revision["spec"], {"skipDependencyResolution": True}),
+            ("deleting package", package["metadata"], {"deletionTimestamp": "pending"}),
+            ("direct count only", revision["status"], {"foundDependencies": 3}),
+            ("partly installed", revision["status"], {"installedDependencies": 6}),
+            ("invalid dependency", revision["status"], {"invalidDependencies": 1}),
+        )
+
+    def test_installed_packages_and_runtimes_must_be_healthy(self):
+        items = self.installed_inventory()
+        for name, condition in (
+            ("arc", "Installed"),
+            ("arc-installation", "Healthy"),
+            ("arc-services-revision", "RevisionHealthy"),
+            ("provider-helm-revision", "RuntimeHealthy"),
+            ("function-go-templating-revision", "RuntimeHealthy"),
+        ):
+            conditions = items[name]["status"]["conditions"]
+            state = next(c for c in conditions if c["type"] == condition)
+            self.assert_invalid_changes(items, (name, state, {"status": "False"}))
+
+    def test_installed_packages_need_one_owned_active_revision(self):
+        items = self.installed_inventory()
+        revision = items["arc-revision"]
+        meta = revision["metadata"]
+        owner = meta["ownerReferences"][0]
+        another = deepcopy(revision)
+        another["metadata"]["name"] = "another-active"
+        old_api = {"apiVersion": "pkg.crossplane.io/v1beta1"}
+        self.assert_invalid_changes(
+            items,
+            ("wrong package API", items["arc"], old_api),
+            ("wrong revision API", revision, old_api),
+            ("orphan", meta, {"ownerReferences": []}),
+            ("stale owner", owner, {"uid": "previous-owner"}),
+            ("non-controller", owner, {"controller": False}),
+            ("wrong image", revision["spec"], {"image": self.helm}),
+            ("inactive", revision["spec"], {"desiredState": "Inactive"}),
+            ("deleting revision", meta, {"deletionTimestamp": "pending"}),
+            ("another active", items, {"another": another}),
+        )
 
     def test_clean_cluster_and_repeat_install(self):
         self.assertEqual(self.preflight([]), [])
