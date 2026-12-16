@@ -91,6 +91,12 @@ this pool as privileged. Never route untrusted pull requests here. Use
 a job-local BuildKit builder through Docker. Neither profile mounts a shared
 host builder socket.
 
+The trusted runner receives its CPU limit in cores as `RUNNER_JOB_CPUS`.
+Whole-core limits use the Kubernetes Downward API. For limits expressed in
+millicores, the composition converts `1500m` to `"1.500"` to avoid rounding up.
+A compatible runner image can use this value as the default for Docker
+`--cpus`. Docker itself ignores the variable.
+
 Container limits cover the declared processes. Verify how the node runtime
 accounts for nested containers before relying on those limits for builds.
 Where a runtime requires dynamic cgroup placement, supply an approved daemon

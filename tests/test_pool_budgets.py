@@ -21,6 +21,7 @@ class PoolBudgetTests(unittest.TestCase):
         del spec["runner"]["size"]
         spec["runner"]["resources"] = budget()
         spec["docker"]["resources"] = budget()
+        spec["docker"]["resources"]["limits"]["cpu"] = "8"
         spec["docker"]["resources"]["limits"]["memory"] = "10Gi"
         result = validate(request)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -31,6 +32,31 @@ class PoolBudgetTests(unittest.TestCase):
         self.assertEqual(runner["resources"], spec["runner"]["resources"])
         self.assertEqual(daemon["resources"], spec["docker"]["resources"])
         self.assertEqual(init["resources"]["limits"]["memory"], "512Mi")
+
+        (cpu,) = [e for e in runner["env"] if e["name"] == "RUNNER_JOB_CPUS"]
+        self.assertEqual(
+            cpu["valueFrom"]["resourceFieldRef"],
+            {"containerName": "runner", "resource": "limits.cpu", "divisor": "1"},
+        )
+        for other in (init, daemon):
+            self.assertNotIn(
+                "RUNNER_JOB_CPUS", {e["name"] for e in other.get("env", [])}
+            )
+
+    def test_millicores_are_not_rounded_up_to_whole_job_cpus(self):
+        for limit, cores in (("250m", "0.250"), ("1501m", "1.501")):
+            with self.subTest(limit=limit):
+                request = example(docker=True)
+                runner = request["spec"]["runner"]
+                del runner["size"]
+                runner["resources"] = budget()
+                runner["resources"]["requests"]["cpu"] = "200m"
+                runner["resources"]["limits"]["cpu"] = limit
+                objects = {obj["kind"]: obj for obj in chart_objects(compose(request))}
+                pod = objects["AutoscalingRunnerSet"]["spec"]["template"]["spec"]
+                (container,) = pod["containers"]
+                (cpu,) = [e for e in container["env"] if e["name"] == "RUNNER_JOB_CPUS"]
+                self.assertEqual(cpu, {"name": "RUNNER_JOB_CPUS", "value": cores})
 
     def test_presets_and_explicit_resources_can_coexist_across_containers(self):
         request = example(docker=True)

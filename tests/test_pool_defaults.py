@@ -80,6 +80,13 @@ class PoolDefaultsTests(unittest.TestCase):
         self.assertEqual(
             runner_env(pod)["CUSTOM_ACTIONS_RESULTS_URL"], ACTIONS["resultsUrl"]
         )
+        (cpu,) = [
+            e for e in pod["containers"][0]["env"] if e["name"] == "RUNNER_JOB_CPUS"
+        ]
+        self.assertEqual(
+            cpu["valueFrom"]["resourceFieldRef"],
+            {"containerName": "runner", "resource": "limits.cpu", "divisor": "1"},
+        )
         daemon = pod["initContainers"][1]
         self.assertIn("--registry-mirror=https://mirror.example.org", daemon["args"])
         self.assertEqual(daemon["image"], defaults["imageProfiles"][0]["docker"])
@@ -120,6 +127,7 @@ class PoolDefaultsTests(unittest.TestCase):
         self.assertEqual(pod["containers"][0]["image"], image)
         self.assertNotIn("initContainers", pod)
         self.assertNotIn("CUSTOM_ACTIONS_RESULTS_URL", json.dumps(pod))
+        self.assertNotIn("RUNNER_JOB_CPUS", json.dumps(pod))
         self.assertNotIn("annotations", values["listenerTemplate"]["metadata"])
         parent["spec"]["opentelemetry"] = {"mode": "Disabled"}
         values = resolve(request, parent)["spec"]["forProvider"]["values"]
