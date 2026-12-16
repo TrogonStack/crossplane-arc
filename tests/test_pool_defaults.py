@@ -133,6 +133,27 @@ class PoolDefaultsTests(unittest.TestCase):
         values = resolve(request, parent)["spec"]["forProvider"]["values"]
         self.assertNotIn("metadata", values["listenerTemplate"])
 
+    def test_karpenter_protection_is_opt_in_and_runner_only(self):
+        key = "karpenter.sh/do-not-disrupt"
+        for source in (example, pool):
+            for enabled in (True, False, None):
+                request = source()
+                with self.subTest(pool=request["metadata"]["name"], enabled=enabled):
+                    if enabled is not None:
+                        request["spec"]["runner"]["karpenterDoNotDisrupt"] = enabled
+                    result = validate(request)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    if "installationRef" in request["spec"]:
+                        release = resolve(request, platform())
+                    else:
+                        release = compose(request)
+                    objects = {obj["kind"]: obj for obj in chart_objects(release)}
+                    template = objects["AutoscalingRunnerSet"]["spec"]["template"]
+                    if enabled:
+                        annotations = template["metadata"]["annotations"]
+                        self.assertEqual(annotations.pop(key), "true")
+                    self.assertNotIn(key, json.dumps(objects))
+
     def test_reference_failures(self):
         for case, message in [
             ("missing", "is missing"),

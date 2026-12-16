@@ -43,6 +43,8 @@ class PoolSchemaTests(unittest.TestCase):
             (False, "runner.image", None),
             (False, "runner.image", "actions-runner:latest"),
             (False, "runner.uid", 0),
+            (False, "runner.karpenterDoNotDisrupt", "false"),
+            (False, "runner.annotations", {"example.org/arbitrary": "true"}),
             (False, "runner.profile", "unknown"),
             (False, "runner.size", "unlimited"),
             (False, "capacity.max", None),
