@@ -147,6 +147,49 @@ def stage(directory, registry, version, revision, saved):
     return digests
 
 
+def render_upgrade(manifest):
+    """Pin the existing dependency objects and bundle in one GitOps update."""
+    if (
+        not isinstance(manifest, dict)
+        or set(manifest) != {"version", "revision", "digests"}
+        or not isinstance(manifest["version"], str)
+        or not re.fullmatch(VERSION, manifest["version"])
+        or len(manifest["version"]) > 63
+        or not isinstance(manifest["revision"], str)
+        or not re.fullmatch("[a-f0-9]{40}", manifest["revision"])
+    ):
+        raise ValueError("Expected a stable release inventory and full commit SHA")
+    digests = manifest["digests"]
+    names = (*CHILDREN, BUNDLE)
+    if (
+        not isinstance(digests, dict)
+        or set(digests) != set(names)
+        or not all(
+            isinstance(pin, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", pin)
+            for pin in digests.values()
+        )
+        or len(set(digests.values())) != len(names)
+    ):
+        raise ValueError("Expected a distinct SHA-256 digest per ARC Configuration")
+    configs = []
+    for name in names:
+        source = f"{PREFIX}/{name}"
+        # Crossplane derives each dependency name from its repository path.
+        obj = BUNDLE if name == BUNDLE else source.replace("/", "-")
+        configs.append(
+            {
+                "apiVersion": "pkg.crossplane.io/v1",
+                "kind": "Configuration",
+                "metadata": {
+                    "name": obj,
+                    "labels": {"app.kubernetes.io/version": manifest["version"]},
+                },
+                "spec": {"package": f"ghcr.io/{source}@{digests[name]}"},
+            }
+        )
+    return yaml.safe_dump_all(configs, sort_keys=False)
+
+
 def prepare(directory, staging, version, revision, archive):
     if archive.exists():
         with zipfile.ZipFile(archive) as saved:
@@ -154,6 +197,7 @@ def prepare(directory, staging, version, revision, archive):
     else:
         digests = stage(directory, staging, version, revision, None)
     manifest = {"version": version, "revision": revision, "digests": digests}
+    upgrade = render_upgrade(manifest)
     install = (
         (ROOT / "examples/configuration.yaml.tmpl")
         .read_text()
@@ -164,6 +208,10 @@ def prepare(directory, staging, version, revision, archive):
             if (
                 json.loads(saved.read("release.json")) != manifest
                 or saved.read("configuration.yaml").decode() != install
+                or (
+                    "upgrade.yaml" in saved.namelist()
+                    and saved.read("upgrade.yaml").decode() != upgrade
+                )
             ):
                 raise ValueError(
                     "Saved release differs from the staged packages or commit"
@@ -174,6 +222,7 @@ def prepare(directory, staging, version, revision, archive):
                 output.write(directory / f"{name}.xpkg", f"{name}.xpkg")
             output.writestr("release.json", json.dumps(manifest, indent=2))
             output.writestr("configuration.yaml", install)
+            output.writestr("upgrade.yaml", upgrade)
     return digests
 
 

@@ -230,6 +230,27 @@ spec:
                 {{- end }}
             {{ end }}
 
+            {{ with $s.poolDefaults.karpenter }}
+            {{ $workers := $s.poolDefaults.scheduling.dedicated }}
+            {{ if or (ne .mode "Managed") (ne $workers.key "workload") (not $workers.value) }}
+            {{ fail "Managed Karpenter capacity requires a dedicated workload selector" }}
+            {{ end }}
+            {{ $capacity := getComposedResource $ "capacity-workers" | default dict }}
+            {{ $ready := and (eq (getResourceCondition "Ready" $capacity).Status "True") (eq (getResourceCondition "Synced" $capacity).Status "True") }}
+            ---
+            apiVersion: arc.trogonstack.github.io/v1alpha1
+            kind: EKSARCCapacity
+            metadata:
+              name: {{ printf "%s-workers" $id | quote }}
+              annotations:
+                {{ setResourceNameAnnotation "capacity-workers" }}
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready | quote }}
+            spec:
+              workload: {{ $workers.value | quote }}
+              nodeClass: {{ .nodeClass | mustToJson }}
+              nodePool: {{ .nodePool | mustToJson }}
+            {{ end }}
+
             {{- define "observed" -}}
             {{ setResourceNameAnnotation (last .) }}
             gotemplating.fn.crossplane.io/ready: {{ getComposedResource (first .) (last .) | empty | ternary "False" "True" | quote }}
@@ -245,6 +266,12 @@ spec:
           template: |
             {{ $xr := getCompositeResource . }}
             {{ $s := deepCopy $xr.spec }}
+            {{ $defaultsNS := $s.poolDefaults.controllerServiceAccount.namespace }}
+            {{ range list $s.prometheus $s.datadog $s.opentelemetry }}
+            {{ if and $defaultsNS . .controllerNamespace (ne .controllerNamespace $defaultsNS) }}
+            {{ fail "Listener and monitoring namespaces must match" }}
+            {{ end }}
+            {{ end }}
             {{ $otel := $s.opentelemetry | default dict }}
             {{ $mode := default "Existing" $otel.mode }}
             {{ if ne (eq $mode "Managed") (hasKey $otel "endpoint") }}
@@ -254,7 +281,7 @@ spec:
             {{ fail "Existing Collector policies require agentNamespace and agentLabels" }}
             {{ end }}
             {{ if or (eq $mode "Managed") (and (eq $mode "Existing") $otel.agentLabels) }}
-            {{ $namespace := default "" $otel.controllerNamespace }}
+            {{ $namespace := default ($defaultsNS | default "") $otel.controllerNamespace }}
             {{ range $s.components }}
             {{ $target := "" }}
             {{ if eq .kind "ARCController" }}
@@ -725,6 +752,7 @@ spec:
             {{ fail "BuildKit and Docker-in-Docker require a privileged namespace" }}
             {{ end }}
             {{ if eq .kind "ARCRunnerPool" }}
+            {{ if hasKey $spec "installationRef" }}{{ fail "Use installationRef on independently owned pools only" }}{{ end }}
             {{ if or (hasKey $spec "values") (hasKey $spec "patchesFrom") (hasKey $spec "template") (hasKey $spec "monitoring") }}
             {{ fail "ARCRunnerPool components cannot set values, patchesFrom, template or installation-managed monitoring" }}
             {{ end }}

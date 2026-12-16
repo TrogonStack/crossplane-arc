@@ -44,6 +44,20 @@ label the controller pod with the installation name to collect controller
 metrics. A standalone `ARCRunnerPool` can set `spec.monitoring.installation`
 to label its listener.
 
+A [pool referencing an installation](../how-to/share-pool-settings.md)
+inherits its discovery label and optional Datadog check. A standalone pool
+can generate the same listener check without embedding JSON.
+
+```yaml
+monitoring:
+  installation: builds
+  datadog: true
+```
+
+Confirm that the Agent can reach the listener and that the backend receives
+`arc.runners.max` for the actual pool name. Check `cicd.worker.count` by
+worker state for typed pools. Missing series do not prove zero activity.
+
 ## Existing Collector
 
 Use the default when your infrastructure provides a Collector that can

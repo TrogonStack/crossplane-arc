@@ -1,0 +1,15 @@
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: ARCRunnerPool
+metadata:
+  name: linux-builds
+  namespace: arc-trusted
+spec:
+  installationRef:
+    name: builds
+  github:
+    runnerGroup: trusted-builds
+  capacity:
+    max: 2
+  runner:
+    profile: trusted-dind
+    size: medium

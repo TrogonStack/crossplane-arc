@@ -26,15 +26,31 @@ spec:
           properties:
             spec:
               type: object
-              required: [providerConfigRef, controllerServiceAccount, github, capacity, runner]
+              required: [capacity, runner]
               x-kubernetes-validations:
-                - rule: "(self.runner.profile == 'trusted-dind') == has(self.docker)"
+                - rule: >-
+                    has(self.installationRef)
+                    ? (!has(self.providerConfigRef) && !has(self.controllerServiceAccount) && !has(self.runner.image)
+                      && !has(self.monitoring) && !has(self.listener) && !has(self.scheduling) && !has(self.cache)
+                      && (!has(self.github) || (has(self.github.runnerGroup) && !has(self.github.url) && !has(self.github.secretRef)))
+                      && (!has(self.docker) || (!has(self.docker.image) && !has(self.docker.mirror))))
+                    : (has(self.providerConfigRef) && has(self.controllerServiceAccount) && has(self.github)
+                      && has(self.github.url) && has(self.github.secretRef) && has(self.runner.image)
+                      && !has(self.runner.imageProfile) && (!has(self.docker) || has(self.docker.image)))
+                  message: Use either installation defaults or explicit provider, controller, GitHub and image settings.
+                - rule: "self.runner.profile == 'trusted-dind' ? (has(self.installationRef) || has(self.docker)) : !has(self.docker)"
                   message: Supply docker only and always for trusted-dind.
-                - rule: "self.runner.profile != 'trusted-dind' || (has(self.github.runnerGroup) && has(self.scheduling) && has(self.scheduling.dedicated))"
+                - rule: "self.runner.profile != 'trusted-dind' || (has(self.github) && has(self.github.runnerGroup) && (has(self.installationRef) || has(self.scheduling)))"
                   message: Trusted Docker requires a dedicated GitHub runner group and dedicated workers.
                 - rule: self.runner.profile == oldSelf.runner.profile
                   message: Create a separate pool to change the trust profile.
-                - rule: self.github == oldSelf.github && self.controllerServiceAccount == oldSelf.controllerServiceAccount && self.providerConfigRef == oldSelf.providerConfigRef
+                - rule: "!has(self.cache) || self.runner.profile == 'trusted-dind'"
+                  message: Only trusted-dind pools accept cache settings.
+                - rule: >-
+                    has(self.installationRef) == has(oldSelf.installationRef)
+                    && has(self.github) == has(oldSelf.github) && (!has(self.github) || self.github == oldSelf.github)
+                    && (has(self.installationRef) ? self.installationRef == oldSelf.installationRef :
+                      (self.controllerServiceAccount == oldSelf.controllerServiceAccount && self.providerConfigRef == oldSelf.providerConfigRef))
                   message: Create a separate pool to change the GitHub, controller or provider identity.
               properties:
                 providerConfigRef:
@@ -48,6 +64,11 @@ spec:
                       x-kubernetes-validations:
                         - rule: "!self.matches('^(y|n|yes|no|true|false|on|off|null)$')"
                           message: Choose a name that remains a string in the upstream chart.
+                installationRef:
+                  type: object
+                  required: [name]
+                  properties:
+                    name: *name
                 controllerServiceAccount:
                   type: object
                   required: [name, namespace]
@@ -59,9 +80,8 @@ spec:
                     namespace: *name
                 github:
                   type: object
-                  required: [url, secretRef]
                   x-kubernetes-validations:
-                    - rule: "has(self.runnerGroup) == self.url.matches('^https://github[.]com/[^/]+$')"
+                    - rule: "!has(self.url) || has(self.runnerGroup) == self.url.matches('^https://github[.]com/[^/]+$')"
                       message: Specify a group for an organization and omit it for a repository.
                     - rule: "!has(self.runnerGroup) || !self.runnerGroup.lowerAscii().matches('^(default|y|n|yes|no|true|false|on|off|null)$')"
                       message: Use a non-default group at an organization URL.
@@ -97,12 +117,15 @@ spec:
                       description: Set both bounds to zero to drain the pool.
                 runner:
                   type: object
-                  required: [image]
+                  x-kubernetes-validations: &budgetChoice
+                    - rule: "!(has(self.size) && has(self.resources))"
+                      message: Choose a size preset or explicit resources.
                   properties:
                     profile:
                       type: string
                       enum: [restricted, trusted-dind]
                       default: restricted
+                    imageProfile: *name
                     image: &image
                       type: string
                       maxLength: 512
@@ -110,7 +133,34 @@ spec:
                     size: &size
                       type: string
                       enum: [small, medium, large]
-                      default: small
+                      description: Defaults to small when resources are omitted.
+                    resources: &resources
+                      type: object
+                      required: [requests, limits]
+                      x-kubernetes-validations:
+                        - rule: "!quantity(self.requests.cpu).isGreaterThan(quantity(self.limits.cpu))"
+                          message: CPU request cannot exceed its limit.
+                        - rule: "!quantity(self.requests.memory).isGreaterThan(quantity(self.limits.memory))"
+                          message: Memory request cannot exceed its limit.
+                        - rule: "!quantity(self.requests.ephemeral__dash__storage).isGreaterThan(quantity(self.limits.ephemeral__dash__storage))"
+                          message: Ephemeral storage request cannot exceed its limit.
+                      properties:
+                        requests: &quantities
+                          type: object
+                          required: [cpu, memory, ephemeral-storage]
+                          properties:
+                            cpu:
+                              type: string
+                              description: Positive whole cores or millicores.
+                              maxLength: 10
+                              pattern: '^[1-9][0-9]*m?$'
+                            memory: &bytes
+                              type: string
+                              description: Positive integer with a binary unit.
+                              maxLength: 8
+                              pattern: '^[1-9][0-9]*[KMGT]i$'
+                            ephemeral-storage: *bytes
+                        limits: *quantities
                     uid:
                       type: integer
                       minimum: 1
@@ -132,10 +182,11 @@ spec:
                         value: *name
                 docker:
                   type: object
-                  required: [image]
+                  x-kubernetes-validations: *budgetChoice
                   properties:
                     image: *image
                     size: *size
+                    resources: *resources
                     mirror:
                       type: object
                       description: HTTPS registry mirror. The optional ConfigMap must contain ca.crt.
@@ -164,11 +215,41 @@ spec:
                       required: [name]
                       properties:
                         name: *name
+                cache:
+                  type: object
+                  x-kubernetes-validations:
+                    - rule: has(self.actions) || has(self.buildkit)
+                      message: Configure an Actions results endpoint or a BuildKit cache repository prefix.
+                  properties:
+                    actions:
+                      type: object
+                      required: [resultsUrl]
+                      properties:
+                        resultsUrl:
+                          type: string
+                          description: HTTPS base URL for a runner that supports CUSTOM_ACTIONS_RESULTS_URL.
+                          maxLength: 253
+                          pattern: '^https://[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[A-Za-z0-9_-]+)*/$'
+                    buildkit:
+                      type: object
+                      required: [repositoryPrefix]
+                      properties:
+                        repositoryPrefix:
+                          type: string
+                          description: Registry host and path. The pool appends its namespace and name.
+                          maxLength: 145
+                          pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[a-z0-9]+([._-][a-z0-9]+)*)+$'
                 monitoring:
                   type: object
                   required: [installation]
+                  x-kubernetes-validations:
+                    - rule: "!has(self.datadog) || !self.datadog || !has(self.listenerAnnotations)"
+                      message: Choose automatic discovery or existing listener annotations.
                   properties:
                     installation: *name
+                    datadog:
+                      type: boolean
+                      description: Generate the Datadog OpenMetrics listener check.
                     listenerAnnotations:
                       type: object
                       description: Installation-managed listener discovery metadata. Restrict writes to platform operators.

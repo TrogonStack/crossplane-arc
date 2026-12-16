@@ -15,6 +15,9 @@ Helm Release with the same name. No post-renderer or patch ConfigMap is involved
 
 ## Required inputs
 
+For shared settings, [reference an installation](../how-to/share-pool-settings.md).
+For a standalone pool with explicit settings, use the fields below.
+
 - Supply a namespaced `providerConfigRef.name` and the ARC controller's
   `controllerServiceAccount.name` and `.namespace`. Keep the controller outside
   the runner namespace. Review [provider permissions](runner-pool-rbac.md).
@@ -51,6 +54,27 @@ Each entry gives CPU, memory and ephemeral storage per container.
 | large | 2, 4Gi, 4Gi | 8, 16Gi, 40Gi |
 | Docker initialization | 100m, 64Mi, 128Mi | 1, 512Mi, 1Gi |
 | Listener | 50m, 64Mi, 32Mi | 1, 512Mi, 256Mi |
+
+For custom budgets, replace `size` with `resources` on either container.
+Supply both requests and limits for CPU, memory and ephemeral storage.
+Each request must be at most its corresponding limit. Use positive integer
+strings for CPU cores or append `m` for millicores. For memory and ephemeral
+storage, use positive integers with `Ki`, `Mi`, `Gi` or `Ti` units.
+
+This fragment uses a runner preset and a larger disk budget for Docker.
+
+```yaml
+runner:
+  profile: trusted-dind
+  size: medium
+docker:
+  resources:
+    requests: {cpu: 1500m, memory: 4Gi, ephemeral-storage: 4Gi}
+    limits: {cpu: "4", memory: 10Gi, ephemeral-storage: 60Gi}
+```
+
+Size the node for both containers. Their requests and limits apply
+independently, so the CPU limits in this example add up to eight cores.
 
 Set `scheduling.dedicated.key` and `.value` to select a worker label and
 tolerate its matching `NoSchedule` taint. Provision and verify the taint,
@@ -94,7 +118,9 @@ listener namespace. Do not put keys or credentials in either ConfigMap.
 
 Under `ARCInstallation`, use `kind: ARCRunnerPool` with the same component
 spec. The installation manages listener monitoring. A standalone pool can
-supply `monitoring.installation` for the listener label. Enable listener metrics
+supply `monitoring.installation` for the listener label. Add
+`monitoring.datadog: true` to generate the native OpenMetrics check.
+Omit `listenerAnnotations` when using automatic discovery. Enable listener metrics
 on the controller when scraping. By default, the installation labels
 listeners for discovery by an [existing Collector](arc-telemetry.md#existing-collector).
 Set `opentelemetry: {mode: Disabled}` to opt out of OpenTelemetry.

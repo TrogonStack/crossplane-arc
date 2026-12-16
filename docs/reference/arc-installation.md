@@ -26,6 +26,10 @@ Supply its typed spec without `monitoring`. The installation supplies listener
 monitoring settings. Use a separate privileged namespace for trusted Docker.
 The complete example uses the legacy scale set API for its shared host builder.
 
+Use [pool defaults](../how-to/share-pool-settings.md) to share settings with
+independently owned pools. The installation may own their provider and
+optional worker capacity independently of any Helm release.
+
 ## Creation and readiness
 
 The [Composition](../../packages/arc-installation/apis/composition.yaml) waits for managed namespaces to become Active. It then creates the selected policies, trust bundles, Helm configurations, ExternalSecret and monitors. It waits for the bootstrap objects, including ExternalSecret readiness, before creating the controller and services. Pools follow when those components report Ready. Monitors contribute to installation readiness independently. A dependency losing readiness leaves already-created children in place.

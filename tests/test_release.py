@@ -156,6 +156,7 @@ class ReleaseTests(unittest.TestCase):
                 [
                     "release.json",
                     "configuration.yaml",
+                    "upgrade.yaml",
                     *(f"{name}.xpkg" for name in NAMES),
                 ],
             )
@@ -175,6 +176,31 @@ class ReleaseTests(unittest.TestCase):
             install["spec"]["package"],
             f"ghcr.io/{PREFIX}/{BUNDLE}@{self.expected[BUNDLE]}",
         )
+
+    def test_upgrade_reuses_the_resolver_objects_and_matches_the_bundle(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with ZipFile(self.archive) as archive:
+            inventory = archive.extract("release.json", directory)
+            archived = archive.read("upgrade.yaml").decode()
+            install = yaml.safe_load(archive.read("configuration.yaml"))
+        output = subprocess.check_output(
+            [sys.executable, "tools/render_upgrade.py", inventory], cwd=ROOT, text=True
+        )
+        self.assertEqual(output, archived)
+        configs = list(yaml.safe_load_all(output))
+        self.assertEqual(configs[-1], install)
+        self.assertEqual(len(configs), len(NAMES))
+        manifest = json.loads(Path(inventory).read_text())
+        targets, _ = check_install.inventory_targets(manifest)
+        for config, name in zip(configs, NAMES, strict=True):
+            ref = f"ghcr.io/{PREFIX}/{name}@{self.expected[name]}"
+            self.assertEqual(config["spec"], {"package": ref})
+            self.assertEqual(config["apiVersion"], "pkg.crossplane.io/v1")
+            self.assertEqual((config["kind"], config["metadata"]["name"]), targets[ref])
+            self.assertEqual(
+                config["metadata"]["labels"], install["metadata"]["labels"]
+            )
+        self.assertEqual(len(check_install.check(configs, manifest)), len(configs))
 
     def test_github_release_archive_precedes_writes_and_replaces_build_on_retry(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -361,6 +387,30 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(crane("catalog", registry), "")
 
+    def test_retry_checks_upgrade_pins_and_accepts_older_archives(self):
+        registry = self.enterContext(local_registry())
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        legacy = directory / "legacy.zip"
+        corrupt = directory / "corrupt.zip"
+        with (
+            ZipFile(self.archive) as source,
+            ZipFile(legacy, "w") as old,
+            ZipFile(corrupt, "w") as modified,
+        ):
+            for entry in source.namelist():
+                if entry == "upgrade.yaml":
+                    modified.writestr(entry, source.read("configuration.yaml"))
+                else:
+                    old.writestr(entry, source.read(entry))
+                    modified.writestr(entry, source.read(entry))
+        result = publish(registry, corrupt)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Saved release differs", result.stderr)
+        self.assertEqual(crane("catalog", registry), "")
+        result = publish(registry, legacy)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(digests(registry), self.expected)
+
     def test_conflict_on_last_package_blocks_every_write(self):
         registry = self.enterContext(local_registry())
         target = f"{registry}/trogonstack/{BUNDLE}:{VERSION}"
@@ -380,6 +430,33 @@ class ReleaseTests(unittest.TestCase):
 
 
 class RegistryReleaseTests(unittest.TestCase):
+    def test_reject_invalid_or_ambiguous_upgrade_inputs(self):
+        pins = {name: f"sha256:{i:064x}" for i, name in enumerate(NAMES)}
+        valid = {"version": VERSION, "revision": REVISION, "digests": pins}
+        for bad in [
+            {"version": "latest"},
+            {"revision": "short"},
+            {"digests": None},
+            {"digests": {k: v for k, v in pins.items() if k != "arc"}},
+            {"digests": dict(pins, extra="sha256:" + "e" * 64)},
+            {"digests": dict(pins, arc="sha256:bad")},
+            {"digests": dict(pins, arc=pins[BUNDLE])},
+        ]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                release.render_upgrade(valid | bad)
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "release.json"
+        path.write_text('{"version": "old", ' + json.dumps(valid)[1:])
+        result = subprocess.run(
+            [sys.executable, "tools/render_upgrade.py", path],
+            check=False,
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("Duplicate key", result.stderr)
+
     def test_release_please_matches_the_bundle_and_installation(self):
         github = ROOT / ".github"
         config = json.loads((github / "release-please-config.json").read_text())

@@ -69,6 +69,13 @@ def selected(requests):
         items = [dict(request["metadata"], kind=kind, spec=request["spec"])]
         if kind == "ARCInstallation":
             items.extend(request["spec"]["components"])
+            defaults = request["spec"].get("poolDefaults", {})
+            if "karpenter" in defaults:
+                selected_apis.add(catalog["EKSARCCapacity"])
+            if defaults:
+                selected_apis.add(catalog[TYPED_POOL])
+        if kind == TYPED_POOL and "installationRef" in request["spec"]:
+            selected_apis.add(catalog["ARCInstallation"])
         for item in items:
             kind = item["kind"]
             if kind not in catalog:
@@ -175,6 +182,8 @@ def requested_permissions(requests, definitions):
         if "network" in ns:
             parent.add("networkpolicies")
     for spec in specs:
+        if "karpenter" in spec.get("poolDefaults", {}):
+            parent.add("eksarccapacities")
         telemetry = spec.get("opentelemetry", {})
         if telemetry.get("mode") == "Managed" and telemetry.get("endpoint"):
             parent.update(["deployments", "configmaps", "serviceaccounts", "services"])
@@ -227,8 +236,11 @@ def permissions(definitions, requests):
                     obj["rules"] = [rule for rule in obj["rules"] if rule["resources"]]
                 if obj["rules"]:
                     yield obj
-        if package.name == "arc-installation" and "deployments" in wanted[package.name]:
-            yield from documents(package / "setup/collector-rbac.yaml")
+        if package.name == "arc-installation":
+            if "deployments" in wanted[package.name]:
+                yield from documents(package / "setup/collector-rbac.yaml")
+            if "eksarccapacities" in wanted[package.name]:
+                yield from documents(package / "setup/capacity-rbac.yaml")
 
 
 def apis(definitions, requests):
@@ -250,7 +262,8 @@ def configs(requests, releases):
     targets = {
         release["namespace"]
         for release in releases
-        if release["spec"]["providerConfigRef"]["name"] == "in-cluster"
+        if "installationRef" not in release["spec"]
+        and release["spec"]["providerConfigRef"]["name"] == "in-cluster"
     }
     for namespace in sorted(targets - managed):
         yield {

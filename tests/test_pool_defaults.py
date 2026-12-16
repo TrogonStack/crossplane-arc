@@ -1,0 +1,291 @@
+"""Exercise the installation, independently reconciled pool and chart together."""
+
+import json
+import subprocess
+import unittest
+
+import yaml
+from render import PACKAGES, render_request
+from test_compositions import chart_objects
+from test_installation import PACKAGE
+from test_pool_cache import ACTIONS, BUILDKIT, runner_env
+from test_runner_pool import ARC, compose, example
+from test_runner_pool_schema import validate
+
+from tools import bootstrap
+
+
+def read(file):
+    return yaml.safe_load((PACKAGES / file).read_text())
+
+
+def platform():
+    obj = read("arc-installation/examples/pool-defaults.yaml.tmpl")
+    obj["metadata"]["uid"] = "original"
+    obj["status"] = {
+        "conditions": [{"type": t, "status": "True"} for t in ["Ready", "Synced"]]
+    }
+    return obj
+
+
+def pool():
+    return read("arc/examples/runner-pool-reference.yaml.tmpl")
+
+
+def resolve(request, installation, observed=()):
+    _, (release,) = render_request(
+        ARC, request, "runner-pool", required=[installation], observed=observed
+    )
+    return release
+
+
+class PoolDefaultsTests(unittest.TestCase):
+    def test_inherited_release_and_chart(self):
+        parent, request = platform(), pool()
+        spec = parent["spec"]
+        spec["namespaces"].append({"name": "arc-systems", "mode": "Existing"})
+        spec["datadog"] = {
+            "controllerNamespace": "arc-systems",
+            "agentNamespace": "monitoring",
+            "agentLabels": {"app": "agent"},
+        }
+        defaults = spec["poolDefaults"]
+        defaults.update(
+            cache={"actions": ACTIONS, "buildkit": BUILDKIT},
+            mirror={"host": "mirror.example.org", "caConfigMapRef": {"name": "ca"}},
+            listener={"caConfigMapRef": {"name": "listener-bundle"}},
+        )
+        self.assertEqual(validate(request).returncode, 0)
+        _, resources = render_request(PACKAGE, parent)
+        self.assertEqual([o["kind"] for o in resources], ["ProviderConfig"])
+        release = resolve(request, parent)
+        self.assertEqual(release["spec"]["providerConfigRef"]["name"], "in-cluster")
+        self.assertEqual(
+            release["metadata"]["annotations"][
+                "arc.trogonstack.github.io/installation-uid"
+            ],
+            "original",
+        )
+        objects = {obj["kind"]: obj for obj in chart_objects(release)}
+        scale = objects["AutoscalingRunnerSet"]["spec"]
+        self.assertEqual(scale["runnerGroup"], "trusted-builds")
+        self.assertEqual(scale["runnerScaleSetName"], "linux-builds")
+        self.assertEqual(scale["githubConfigSecret"], "arc-github-app")
+        self.assertEqual(scale["maxRunners"], 2)
+        pod = scale["template"]["spec"]
+        self.assertEqual(pod["nodeSelector"], {"workload": "trusted-ci"})
+        self.assertEqual(
+            pod["containers"][0]["image"], defaults["imageProfiles"][0]["runner"]
+        )
+        self.assertEqual(
+            runner_env(pod)["CUSTOM_ACTIONS_RESULTS_URL"], ACTIONS["resultsUrl"]
+        )
+        daemon = pod["initContainers"][1]
+        self.assertIn("--registry-mirror=https://mirror.example.org", daemon["args"])
+        self.assertEqual(daemon["image"], defaults["imageProfiles"][0]["docker"])
+        listener = scale["listenerTemplate"]
+        self.assertEqual(
+            listener["spec"]["volumes"][0]["configMap"]["name"], "listener-bundle"
+        )
+        self.assertEqual(
+            listener["metadata"]["labels"]["arc.trogonstack.github.io/installation"],
+            "builds",
+        )
+        annotations = listener["metadata"]["annotations"]
+        check = json.loads(annotations["ad.datadoghq.com/listener.checks"])
+        main, *workers = check["openmetrics"]["instances"]
+        self.assertIn({"gha_max_runners": "runners.max"}, main["metrics"])
+        self.assertEqual(
+            {w["tags"][-1] for w in workers},
+            {"cicd.worker.state:busy", "cicd.worker.state:available"},
+        )
+        standalone = example()
+        standalone["spec"]["monitoring"] = {"installation": "builds", "datadog": True}
+        settings = compose(standalone)["spec"]["forProvider"]["values"]
+        self.assertEqual(
+            settings["listenerTemplate"]["metadata"]["annotations"], annotations
+        )
+
+    def test_restricted_pool_never_inherits_docker(self):
+        parent, request = platform(), pool()
+        defaults = parent["spec"]["poolDefaults"]
+        defaults["cache"] = {"actions": ACTIONS}
+        image = "registry.example.org/runner@sha256:" + "b" * 64
+        defaults["imageProfiles"].append({"name": "linux-v2", "runner": image})
+        request["spec"]["runner"] = {"imageProfile": "linux-v2"}
+        del request["spec"]["github"]
+        self.assertEqual(validate(request).returncode, 0)
+        values = resolve(request, parent)["spec"]["forProvider"]["values"]
+        pod = values["template"]["spec"]
+        self.assertEqual(pod["containers"][0]["image"], image)
+        self.assertNotIn("initContainers", pod)
+        self.assertNotIn("CUSTOM_ACTIONS_RESULTS_URL", json.dumps(pod))
+        self.assertNotIn("annotations", values["listenerTemplate"]["metadata"])
+        parent["spec"]["opentelemetry"] = {"mode": "Disabled"}
+        values = resolve(request, parent)["spec"]["forProvider"]["values"]
+        self.assertNotIn("metadata", values["listenerTemplate"])
+
+    def test_reference_failures(self):
+        for case, message in [
+            ("missing", "is missing"),
+            ("namespace", "this namespace"),
+            ("group", "runner group"),
+            ("unknown", "Unknown runner image"),
+            ("restricted", "does not permit Docker"),
+            ("pending", "Ready and Synced"),
+        ]:
+            parent, request = platform(), pool()
+            defaults = parent["spec"]["poolDefaults"]
+            if case == "missing":
+                parent["metadata"]["name"] = "other"
+            if case == "namespace":
+                request["metadata"]["namespace"] = "other"
+            if case == "group":
+                request["spec"]["github"]["runnerGroup"] = "other"
+            if case == "unknown":
+                request["spec"]["runner"]["imageProfile"] = "unknown"
+            if case == "restricted":
+                del defaults["imageProfiles"][0]["docker"]
+            if case == "pending":
+                del parent["status"]
+            with (
+                self.subTest(case=case),
+                self.assertRaises(subprocess.CalledProcessError) as ctx,
+            ):
+                resolve(request, parent)
+            self.assertIn(message, ctx.exception.stderr)
+
+    def test_replacement_is_rejected_and_degraded_installation_allows_drain(self):
+        parent, request = platform(), pool()
+        release = resolve(request, parent)
+        del parent["status"]
+        request["spec"]["capacity"]["max"] = 0
+        drained = resolve(request, parent, [release])
+        self.assertEqual(drained["spec"]["forProvider"]["values"]["maxRunners"], 0)
+        parent["metadata"]["uid"] = "replacement"
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            resolve(request, parent, [release])
+        self.assertIn("removed or replaced", ctx.exception.stderr)
+
+    def test_pool_cannot_replace_installation_settings(self):
+        explicit = example(True)["spec"]
+        for field in (
+            "providerConfigRef",
+            "controllerServiceAccount",
+            "scheduling",
+            "github",
+            "runner",
+            "docker",
+        ):
+            request = pool()
+            request["spec"][field] = explicit[field]
+            self.assertNotEqual(validate(request).returncode, 0, field)
+
+    def test_capacity_and_provider_ownership(self):
+        parent, request = platform(), pool()
+        requests = [parent, request]
+        definitions, releases = bootstrap.selected(requests)
+        self.assertEqual(list(bootstrap.configs(requests, releases)), [])
+        self.assertNotIn(
+            "eksarccapacities", str(list(bootstrap.permissions(definitions, requests)))
+        )
+        capacity = read("eks-arc-capacity/examples/capacity.yaml.tmpl")["spec"]
+        capacity.pop("workload")
+        parent["spec"]["poolDefaults"]["karpenter"] = dict(mode="Managed", **capacity)
+        definitions, releases = bootstrap.selected(requests)
+        self.assertIn(
+            "eksarccapacities", str(list(bootstrap.permissions(definitions, requests)))
+        )
+        _, resources = render_request(PACKAGE, parent)
+        by_kind = {o["kind"]: o for o in resources}
+        workers = by_kind["EKSARCCapacity"]
+        self.assertEqual(workers["metadata"]["name"], "builds-workers")
+        self.assertEqual(workers["spec"], dict(workload="trusted-ci", **capacity))
+        _, generated = render_request(PACKAGES / "eks-arc-capacity", workers)
+        node_pool = next(o for o in generated if o["kind"] == "NodePool")
+        self.assertEqual(
+            node_pool["spec"]["template"]["metadata"]["labels"]["workload"],
+            "trusted-ci",
+        )
+        self.assertEqual(node_pool["spec"]["limits"], capacity["nodePool"]["limits"])
+
+    def test_installation_schema(self):
+        for case in (
+            "valid",
+            "namespace",
+            "provider",
+            "image",
+            "selector",
+            "profile",
+            "capacity",
+            "cache",
+        ):
+            parent = platform()
+            del parent["status"]
+            del parent["metadata"]["uid"]
+            defaults = parent["spec"]["poolDefaults"]
+            if case == "namespace":
+                defaults["namespace"] = "other"
+            if case == "provider":
+                defaults["providerConfigRef"]["name"] = "other"
+            if case == "image":
+                defaults["imageProfiles"][0]["runner"] = "example/runner:latest"
+            if case == "selector":
+                del defaults["scheduling"]
+            if case == "profile":
+                defaults["defaultImageProfile"] = "undefined"
+            if case == "capacity":
+                defaults["karpenter"] = {"mode": "Managed"}
+            if case == "cache":
+                defaults["cache"] = {
+                    "actions": {"resultsUrl": "http://cache.example.org/"}
+                }
+            with self.subTest(case=case):
+                result = subprocess.run(
+                    [
+                        "crossplane",
+                        "resource",
+                        "validate",
+                        "--error-on-missing-schemas",
+                        PACKAGE / "apis/definition.yaml",
+                        "-",
+                    ],
+                    input=yaml.safe_dump(parent),
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    result.returncode == 0,
+                    case == "valid",
+                    result.stdout + result.stderr,
+                )
+                if case != "valid":
+                    self.assertIn("1 failure cases", result.stdout)
+
+    def test_shared_contracts_match_standalone_fields(self):
+        def properties(path):
+            version = read(path)["spec"]["versions"][0]
+            return version["schema"]["openAPIV3Schema"]["properties"]["spec"][
+                "properties"
+            ]
+
+        shared = properties("arc-installation/apis/definition.yaml")["poolDefaults"][
+            "properties"
+        ]
+        standalone = properties("arc/apis/runner-pool/definition.yaml")
+        for key in (
+            "cache",
+            "listener",
+            "providerConfigRef",
+            "controllerServiceAccount",
+            "scheduling",
+        ):
+            self.assertEqual(shared[key], standalone[key])
+        self.assertEqual(
+            shared["github"]["properties"], standalone["github"]["properties"]
+        )
+        self.assertEqual(shared["mirror"], standalone["docker"]["properties"]["mirror"])
+        images = shared["imageProfiles"]["items"]["properties"]
+        for key in ("runner", "docker"):
+            self.assertEqual(images[key], standalone[key]["properties"]["image"])
