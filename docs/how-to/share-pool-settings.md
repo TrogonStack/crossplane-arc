@@ -13,7 +13,9 @@ An installation can also manage the controller through its normal components.
 1. Copy the installation example. Set the runner namespace, controller
    ServiceAccount, GitHub URL, Secret name and approved image digests.
    Keep the GitHub App Secret in the runner namespace. Restrict organization
-   groups to approved repositories and workflows on GitHub.
+   groups to approved repositories and workflows on GitHub. For a group
+   dedicated to one private repository, [verify its policy](#verify-a-dedicated-runner-group)
+   before registration.
 1. Choose one trust boundary per installation. For restricted execution use
    a restricted namespace and omit the Docker image. The Docker example needs
    a privileged namespace, dedicated group, worker label and matching
@@ -30,6 +32,25 @@ An installation can also manage the controller through its normal components.
    You can still drain an existing pool while its installation reconciles.
    The installation can have an empty component list when it provides pool defaults.
    Keep independently reconciled pools outside `components`.
+
+## Verify a dedicated runner group
+
+Use the GitHub CLI with read access to the organization's runner groups.
+From the repository root, supply the approved group name, repository name
+and numeric ID, and every allowed workflow. This example verifies that
+only `ci.yml` on the main branch of one private repository has access.
+
+```sh
+python3 tools/check_runner_group.py --group trusted-builds \
+  --repo example-org/build --repo-id 123 --workflow ci.yml@refs/heads/main
+```
+
+Repeat `--workflow` for additional files or refs. Use a file under
+`.github/workflows/` with a full branch ref or a commit SHA. The check reads
+GitHub.com at invocation time and requires an exact match. It rejects
+default and inherited groups, public repository access and incomplete
+results. Resolve any mismatch in the group policy before registering the
+pool. Check runner placement separately after registration.
 
 ## Register a pool
 
