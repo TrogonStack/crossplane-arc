@@ -58,6 +58,30 @@ other images. Select independent [runner and Docker budgets](../reference/runner
 on each pool. Trusted Docker also inherits the optional HTTPS `mirror`
 and [cache settings](runner-cache.md) from `poolDefaults`.
 
+## Give a pool its own GitHub group
+
+For pools in the same trust boundary, you can restrict different workflows
+in GitHub while sharing credentials, workers and images. Create the group
+and configure its repository and workflow access in GitHub first. Add this
+entry under the installation's `spec.poolDefaults` before creating the pool.
+
+```yaml
+runnerGroupBindings:
+  - name: linux-tests
+    runnerGroup: trusted-tests
+```
+
+Use the exact pool `metadata.name`. Set `spec.github.runnerGroup` to
+`trusted-tests` on the new trusted Docker pool. Restricted pools can omit
+the group and inherit it. Unlisted pools still use `github.runnerGroup`
+from the installation. Bindings require an organization URL and support up
+to 64 distinct pool names.
+
+A binding cannot move an existing release to another group. To change
+groups, create a new pool, move the workflows, then drain and retire the
+old pool before removing its binding. Use separate installations and
+namespaces for different trust boundaries.
+
 ## Roll out image updates
 
 Add a named entry to `poolDefaults.imageProfiles` with a digest-pinned

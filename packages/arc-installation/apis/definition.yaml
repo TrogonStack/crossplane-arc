@@ -296,6 +296,8 @@ spec:
                   x-kubernetes-validations:
                     - rule: self.__namespace__ == oldSelf.__namespace__ && self.github == oldSelf.github && self.providerConfigRef == oldSelf.providerConfigRef && self.controllerServiceAccount == oldSelf.controllerServiceAccount
                       message: Use a new installation to change pool identity.
+                    - rule: "!has(self.runnerGroupBindings) || has(self.github.runnerGroup)"
+                      message: Pool group bindings require a GitHub organization.
                     - rule: self.imageProfiles.exists(p, p.name == self.defaultImageProfile)
                       message: Select a defined image profile.
                     - rule: "!self.imageProfiles.exists(p, has(p.docker)) || (has(self.github.runnerGroup) && has(self.scheduling))"
@@ -345,10 +347,30 @@ spec:
                           required: [name]
                           properties:
                             name: *name
-                        runnerGroup:
+                        runnerGroup: &runnerGroup
                           type: string
                           maxLength: 100
                           pattern: '^[A-Za-z][A-Za-z0-9_.-]*$'
+                    runnerGroupBindings:
+                      type: array
+                      description: Override the organization group for each named pool in this namespace.
+                      minItems: 1
+                      maxItems: 64
+                      x-kubernetes-list-type: map
+                      x-kubernetes-list-map-keys: [name]
+                      items:
+                        type: object
+                        required: [name, runnerGroup]
+                        x-kubernetes-validations:
+                          - rule: self == oldSelf
+                            message: Use a new pool name to change groups.
+                          - rule: "!self.runnerGroup.lowerAscii().matches('^(default|y|n|yes|no|true|false|on|off|null)$')"
+                            message: Choose a non-default GitHub runner group.
+                        properties:
+                          name:
+                            <<: *name
+                            maxLength: 45
+                          runnerGroup: *runnerGroup
                     namespace: *name
                     defaultImageProfile: *name
                     imageProfiles:
