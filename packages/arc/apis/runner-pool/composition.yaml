@@ -51,10 +51,21 @@ spec:
             {{ if or (not $defaults) (ne $defaults.namespace $xr.metadata.namespace) }}
             {{ fail "Installation does not provide defaults for this namespace" }}
             {{ end }}
-            {{ if and (or $trusted $s.github.runnerGroup) (ne ($s.github.runnerGroup | default "") ($defaults.github.runnerGroup | default "")) }}
+            {{ $bindings := dict }}
+            {{ range $defaults.runnerGroupBindings }}
+            {{ if hasKey $bindings .name }}{{ fail "Duplicate pool group binding" }}{{ end }}
+            {{ $_ := set $bindings .name .runnerGroup }}
+            {{ end }}
+            {{ $group := get $bindings $xr.metadata.name | default ($defaults.github.runnerGroup | default "") }}
+            {{ if and (or $trusted $s.github.runnerGroup) (ne ($s.github.runnerGroup | default "") $group) }}
             {{ fail "The runner group must match the installation" }}
             {{ end }}
-            {{ range $field := list "providerConfigRef" "controllerServiceAccount" "github" "scheduling" "listener" }}
+            {{ if and $release (ne ($release.spec.forProvider.values.runnerGroup | default "") $group) }}
+            {{ fail "Create a separate pool to change the runner group" }}
+            {{ end }}
+            {{ $_ := set $s "github" (deepCopy $defaults.github) }}
+            {{ if $group }}{{ $_ := set $s.github "runnerGroup" $group }}{{ end }}
+            {{ range $field := list "providerConfigRef" "controllerServiceAccount" "scheduling" "listener" }}
             {{ if hasKey $defaults $field }}{{ $_ := set $s $field (get $defaults $field) }}{{ end }}
             {{ end }}
             {{ $version := $s.runner.imageProfile | default $defaults.defaultImageProfile }}

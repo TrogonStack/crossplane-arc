@@ -113,6 +113,63 @@ class PoolDefaultsTests(unittest.TestCase):
             settings["listenerTemplate"]["metadata"]["annotations"], annotations
         )
 
+    def test_group_binding_applies_only_to_the_named_pool(self):
+        parent, request = platform(), pool()
+        defaults = parent["spec"]["poolDefaults"]
+        defaults["runnerGroupBindings"] = [
+            {"name": "linux-tests", "runnerGroup": "trusted-tests"},
+            {"name": "linux-other", "runnerGroup": "other"},
+        ]
+        release = resolve(request, parent)
+        values = release["spec"]["forProvider"]["values"]
+        self.assertEqual(values["runnerGroup"], "trusted-builds")
+        request["spec"]["github"]["runnerGroup"] = "trusted-tests"
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            resolve(request, parent)
+        self.assertIn("must match the installation", ctx.exception.stderr)
+        request["metadata"]["name"] = "linux-tests"
+        bound = resolve(request, parent)
+        objects = {obj["kind"]: obj for obj in chart_objects(bound)}
+        scale = objects["AutoscalingRunnerSet"]["spec"]
+        self.assertEqual(scale["runnerGroup"], "trusted-tests")
+        self.assertEqual(scale["githubConfigSecret"], values["githubConfigSecret"])
+        for group in ("trusted-builds", "other", None):
+            request["spec"]["github"] = {"runnerGroup": group} if group else {}
+            with (
+                self.subTest(group=group),
+                self.assertRaises(subprocess.CalledProcessError) as ctx,
+            ):
+                resolve(request, parent)
+            self.assertIn("must match the installation", ctx.exception.stderr)
+        defaults["runnerGroupBindings"].append(
+            {"name": "linux-tests", "runnerGroup": "trusted-builds"}
+        )
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            resolve(request, parent)
+        self.assertIn("Duplicate pool group binding", ctx.exception.stderr)
+
+    def test_inherited_group_cannot_change_for_an_existing_release(self):
+        parent, request = platform(), pool()
+        request["spec"]["runner"] = {"profile": "restricted"}
+        del request["spec"]["github"]
+        defaults = parent["spec"]["poolDefaults"]
+        original = resolve(request, parent)
+        defaults["runnerGroupBindings"] = [
+            {"name": "linux-builds", "runnerGroup": "trusted-tests"}
+        ]
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            resolve(request, parent, [original])
+        self.assertIn("separate pool", ctx.exception.stderr)
+        bound = resolve(request, parent)
+        self.assertEqual(
+            bound["spec"]["forProvider"]["values"]["runnerGroup"], "trusted-tests"
+        )
+        resolve(request, parent, [bound])
+        del defaults["runnerGroupBindings"]
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            resolve(request, parent, [bound])
+        self.assertIn("separate pool", ctx.exception.stderr)
+
     def test_restricted_pool_never_inherits_docker(self):
         parent, request = platform(), pool()
         defaults = parent["spec"]["poolDefaults"]
@@ -246,6 +303,48 @@ class PoolDefaultsTests(unittest.TestCase):
             for validation in schema["x-kubernetes-validations"]:
                 self.assertNotRegex(validation["rule"], r"\.namespace\b")
 
+    def assert_installation_validity(self, parent, valid):
+        result = subprocess.run(
+            [
+                "crossplane",
+                "resource",
+                "validate",
+                "--error-on-missing-schemas",
+                PACKAGE / "apis/definition.yaml",
+                "-",
+            ],
+            input=yaml.safe_dump(parent),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
+        if not valid:
+            self.assertIn("1 failure cases", result.stdout)
+
+    def test_group_binding_schema(self):
+        parent = read("arc-installation/examples/pool-defaults.yaml.tmpl")
+        defaults = parent["spec"]["poolDefaults"]
+        for name, group, valid in (
+            ("linux-tests", "trusted-tests", True),
+            ("null", "trusted-tests", False),
+            ("a" * 46, "trusted-tests", False),
+            ("linux-tests", "Default", False),
+            ("linux-tests", "*", False),
+        ):
+            with self.subTest(name=name, group=group):
+                defaults["runnerGroupBindings"] = [{"name": name, "runnerGroup": group}]
+                self.assert_installation_validity(parent, valid)
+        defaults["github"]["url"] += "/repo"
+        del defaults["github"]["runnerGroup"]
+        del defaults["imageProfiles"][0]["docker"]
+        defaults["runnerGroupBindings"] = [
+            {"name": "linux-tests", "runnerGroup": "trusted-tests"}
+        ]
+        self.assert_installation_validity(parent, False)
+        del defaults["runnerGroupBindings"]
+        self.assert_installation_validity(parent, True)
+
     def test_installation_schema(self):
         for case in (
             "valid",
@@ -278,27 +377,7 @@ class PoolDefaultsTests(unittest.TestCase):
                     "actions": {"resultsUrl": "http://cache.example.org/"}
                 }
             with self.subTest(case=case):
-                result = subprocess.run(
-                    [
-                        "crossplane",
-                        "resource",
-                        "validate",
-                        "--error-on-missing-schemas",
-                        PACKAGE / "apis/definition.yaml",
-                        "-",
-                    ],
-                    input=yaml.safe_dump(parent),
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                )
-                self.assertEqual(
-                    result.returncode == 0,
-                    case == "valid",
-                    result.stdout + result.stderr,
-                )
-                if case != "valid":
-                    self.assertIn("1 failure cases", result.stdout)
+                self.assert_installation_validity(parent, case == "valid")
 
     def test_shared_contracts_match_standalone_fields(self):
         def properties(path):
