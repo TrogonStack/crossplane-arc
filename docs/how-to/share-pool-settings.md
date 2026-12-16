@@ -82,6 +82,47 @@ other images. Select independent [runner and Docker budgets](../reference/runner
 on each pool. Trusted Docker also inherits the optional HTTPS `mirror`
 and [cache settings](runner-cache.md) from `poolDefaults`.
 
+## Wait for reconciliation with Flux (optional)
+
+Merge these fields into the Flux `Kustomization` that applies the installation
+and pool. Keep `wait` false or omit it. With `wait: true`, Flux ignores
+`healthChecks` and checks every resource it applies.
+
+```yaml
+spec:
+  wait: false
+  healthChecks:
+    - apiVersion: arc.trogonstack.github.io/v1alpha1
+      kind: ARCInstallation
+      name: builds
+    - apiVersion: arc.trogonstack.github.io/v1alpha1
+      kind: ARCRunnerPool
+      name: linux-builds
+      namespace: arc-trusted
+  healthCheckExprs:
+    - apiVersion: arc.trogonstack.github.io/v1alpha1
+      kind: ARCInstallation
+      current: &arcCurrent >-
+        has(metadata.generation) && has(status.conditions) &&
+        ['Ready', 'Synced'].all(t, status.conditions.exists(c,
+          has(c.type) && c.type == t &&
+          has(c.status) && c.status == 'True' &&
+          has(c.observedGeneration) && c.observedGeneration == metadata.generation))
+    - apiVersion: arc.trogonstack.github.io/v1alpha1
+      kind: ARCRunnerPool
+      current: *arcCurrent
+```
+
+Flux waits up to the Kustomization timeout for both resources to report
+`Ready=True` and `Synced=True` for their current generations. On first
+creation, Flux can report a CEL evaluation error until Crossplane writes
+`status`. If it persists, check that Crossplane is reconciling the resource.
+
+Changing shared settings alone leaves the pool's generation unchanged.
+Verify the new settings in the pool's Helm release, then
+[run a representative job](migrate-arc.md)
+to confirm runner placement and execution.
+
 ## Give a pool its own GitHub group
 
 For pools in the same trust boundary, you can restrict different workflows
