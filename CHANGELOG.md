@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.2.0...crossplane-arc@v0.3.0) (2026-12-16)
+
+
+### Features
+
+* share installation settings across independent ARC runner pools ([#13](https://github.com/TrogonStack/crossplane-arc/issues/13)) ([d3de31b](https://github.com/TrogonStack/crossplane-arc/commit/d3de31bb28e6430490c60e98a6a430a77725ccdd))
+
 ## [0.2.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.1.0...crossplane-arc@v0.2.0) (2026-12-15)
 
 
