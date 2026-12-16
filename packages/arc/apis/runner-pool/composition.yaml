@@ -193,6 +193,11 @@ spec:
                             items: [{key: ca-certificates.crt, path: ca-certificates.crt}]
                           {{- end }}
                   template:
+                    {{- if $s.runner.karpenterDoNotDisrupt }}
+                    metadata:
+                      annotations:
+                        karpenter.sh/do-not-disrupt: "true"
+                    {{- end }}
                     spec:
                       automountServiceAccountToken: false
                       enableServiceLinks: false

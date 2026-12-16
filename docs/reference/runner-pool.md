@@ -82,6 +82,19 @@ worker isolation, namespace quotas and network policies separately.
 Restrict writes to platform operators. The API cannot verify the GitHub
 group policy, node isolation or image contents.
 
+## Karpenter disruption
+
+Set `spec.runner.karpenterDoNotDisrupt: true` for jobs that cannot resume
+after a voluntary node disruption. Both profiles support this setting on
+standalone pools and pools that reference an installation. It adds
+`karpenter.sh/do-not-disrupt: "true"` to runner pods only. The listener and
+controller stay unchanged. Omit the field or set it to `false` to leave
+the annotation off.
+
+The annotation can delay node consolidation and drift replacement while
+runner pods exist, including idle runners kept by `capacity.min`. It cannot
+prevent Spot interruptions, node expiration or forced termination.
+
 ## Docker and registry trust
 
 The trusted profile requires a digest-pinned `docker.image` compatible with
