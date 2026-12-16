@@ -780,6 +780,34 @@ spec:
             {{ if and $ns.trustCA (not (or $controller $pool)) }}
             {{ $_ := set $spec "caConfigMapName" "ca-certificates" }}
             {{ end }}
+            {{ if hasKey . "controllerPod" }}
+            {{ if not $controller }}{{ fail "controllerPod requires ARCController" }}{{ end }}
+            {{ if ne .controllerPod.profile "restricted" }}{{ fail "controllerPod requires profile restricted" }}{{ end }}
+            {{ $ca := .controllerPod.caConfigMapRef.name | default "" }}
+            {{ if and (hasKey .controllerPod "caConfigMapRef") (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $ca)) }}
+            {{ fail "controllerPod.caConfigMapRef.name must be a DNS label" }}
+            {{ end }}
+            {{ if $ns.trustCA }}
+            {{ if and $ca (ne $ca "ca-certificates") }}{{ fail "controllerPod.caConfigMapRef must name ca-certificates when trustCA is enabled" }}{{ end }}
+            {{ $ca = "ca-certificates" }}
+            {{ end }}
+            {{ $values := $spec.values | default dict }}
+            {{ $managed := dict
+                "podSecurityContext" (dict "runAsNonRoot" true "seccompProfile" (dict "type" "RuntimeDefault"))
+                "securityContext" (dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL"))) }}
+            {{ if $ca }}
+            {{ $_ := set $managed "env" (list
+                (dict "name" "SSL_CERT_FILE" "value" "/etc/ca-bundle/ca-certificates.crt")
+                (dict "name" "SSL_CERT_DIR" "value" "/etc/ca-bundle")) }}
+            {{ $_ := set $managed "volumeMounts" (list (dict "name" "ca" "mountPath" "/etc/ca-bundle" "readOnly" true)) }}
+            {{ $_ := set $managed "volumes" (list (dict "name" "ca" "configMap" (dict "name" $ca))) }}
+            {{ end }}
+            {{ range $field, $value := $managed }}
+            {{ if hasKey $values $field }}{{ fail (printf "controllerPod owns spec.values.%s" $field) }}{{ end }}
+            {{ $_ := set $values $field $value }}
+            {{ end }}
+            {{ $_ := set $spec "values" $values }}
+            {{ end }}
             {{ if and (or $s.prometheus $s.opentelemetry) (or $controller $scaleSet) }}
             {{ $scraper := $s.prometheus | default $s.opentelemetry }}
             {{ $values := $spec.values | default dict }}

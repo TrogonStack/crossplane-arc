@@ -1,7 +1,7 @@
 """Check phased bootstrap, component reuse and opt-in integrations."""
 
 import json
-import ssl
+import os
 import subprocess
 import unittest
 
@@ -15,6 +15,32 @@ PACKAGE = PACKAGES / "arc-installation"
 
 def example():
     return yaml.safe_load((PACKAGE / "examples/installation.yaml.tmpl").read_text())
+
+
+def public_ca_pem():
+    """Create a test CA without relying on the host trust store or keeping the key."""
+    return subprocess.check_output(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-keyout",
+            os.devnull,
+            "-subj",
+            "/CN=Test CA",
+            "-days",
+            "1",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+        ],
+        text=True,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 def ready(resources):
@@ -37,6 +63,27 @@ def runner_pool_installation(name="runner-pool"):
         "components": [component],
     }
     return request
+
+
+class InstallationSchemaTestCase(unittest.TestCase):
+    def validate_request(self, request, valid):
+        result = subprocess.run(
+            [
+                "crossplane",
+                "resource",
+                "validate",
+                "--error-on-missing-schemas",
+                PACKAGE / "apis/definition.yaml",
+                "-",
+            ],
+            check=False,
+            input=yaml.safe_dump(request),
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
+        if not valid:
+            self.assertIn("1 failure cases", result.stdout)
 
 
 class InstallationTests(unittest.TestCase):
@@ -268,8 +315,7 @@ class InstallationTests(unittest.TestCase):
         request = example()
         spec = request["spec"]
         spec["datadog"]["manageAgentEgress"] = True
-        ca = ssl.create_default_context().get_ca_certs(binary_form=True)[0]
-        bundle = ssl.DER_cert_to_PEM_cert(ca)
+        bundle = public_ca_pem()
         source = {
             "apiVersion": "v1",
             "kind": "ConfigMap",

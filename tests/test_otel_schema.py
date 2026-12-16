@@ -1,10 +1,7 @@
 """Validate Collector mode boundaries against the installation XRD."""
 
-import subprocess
-import unittest
-
 import yaml
-from test_installation import PACKAGE, example
+from test_installation import PACKAGE, InstallationSchemaTestCase, example
 from test_managed_otel import (
     ENDPOINT_ONLY,
     EXISTING,
@@ -14,31 +11,12 @@ from test_managed_otel import (
 )
 
 
-class CollectorSchemaTests(unittest.TestCase):
+class CollectorSchemaTests(InstallationSchemaTestCase):
     def validate(self, settings, valid, *, services_only=False):
         request = installation(settings)
         if services_only:
             request["spec"]["components"] = [example()["spec"]["components"][1]]
         self.validate_request(request, valid)
-
-    def validate_request(self, request, valid):
-        result = subprocess.run(
-            [
-                "crossplane",
-                "resource",
-                "validate",
-                "--error-on-missing-schemas",
-                PACKAGE / "apis/definition.yaml",
-                "-",
-            ],
-            check=False,
-            input=yaml.safe_dump(request),
-            text=True,
-            capture_output=True,
-        )
-        self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
-        if not valid:
-            self.assertIn("1 failure cases", result.stdout)
 
     def test_installation_examples(self):
         for name in ("managed-telemetry", "installation", "shared-controller"):

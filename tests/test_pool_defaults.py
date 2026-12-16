@@ -2,12 +2,11 @@
 
 import json
 import subprocess
-import unittest
 
 import yaml
 from render import PACKAGES, render_request
 from test_compositions import chart_objects
-from test_installation import PACKAGE
+from test_installation import PACKAGE, InstallationSchemaTestCase
 from test_pool_cache import ACTIONS, BUILDKIT, runner_env
 from test_runner_pool import ARC, compose, example
 from test_runner_pool_schema import validate
@@ -39,7 +38,7 @@ def resolve(request, installation, observed=()):
     return release
 
 
-class PoolDefaultsTests(unittest.TestCase):
+class PoolDefaultsTests(InstallationSchemaTestCase):
     def test_inherited_release_and_chart(self):
         parent, request = platform(), pool()
         spec = parent["spec"]
@@ -199,7 +198,9 @@ class PoolDefaultsTests(unittest.TestCase):
                     if enabled is not None:
                         request["spec"]["runner"]["karpenterDoNotDisrupt"] = enabled
                     result = validate(request)
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(
+                        result.returncode, 0, result.stdout + result.stderr
+                    )
                     if "installationRef" in request["spec"]:
                         release = resolve(request, platform())
                     else:
@@ -360,25 +361,6 @@ class PoolDefaultsTests(unittest.TestCase):
             for validation in schema["x-kubernetes-validations"]:
                 self.assertNotRegex(validation["rule"], r"\.namespace\b")
 
-    def assert_installation_validity(self, parent, valid):
-        result = subprocess.run(
-            [
-                "crossplane",
-                "resource",
-                "validate",
-                "--error-on-missing-schemas",
-                PACKAGE / "apis/definition.yaml",
-                "-",
-            ],
-            input=yaml.safe_dump(parent),
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
-        if not valid:
-            self.assertIn("1 failure cases", result.stdout)
-
     def test_group_binding_schema(self):
         parent = read("arc-installation/examples/pool-defaults.yaml.tmpl")
         defaults = parent["spec"]["poolDefaults"]
@@ -391,16 +373,16 @@ class PoolDefaultsTests(unittest.TestCase):
         ):
             with self.subTest(name=name, group=group):
                 defaults["runnerGroupBindings"] = [{"name": name, "runnerGroup": group}]
-                self.assert_installation_validity(parent, valid)
+                self.validate_request(parent, valid)
         defaults["github"]["url"] += "/repo"
         del defaults["github"]["runnerGroup"]
         del defaults["imageProfiles"][0]["docker"]
         defaults["runnerGroupBindings"] = [
             {"name": "linux-tests", "runnerGroup": "trusted-tests"}
         ]
-        self.assert_installation_validity(parent, False)
+        self.validate_request(parent, False)
         del defaults["runnerGroupBindings"]
-        self.assert_installation_validity(parent, True)
+        self.validate_request(parent, True)
 
     def test_installation_schema(self):
         for case in (
@@ -434,7 +416,7 @@ class PoolDefaultsTests(unittest.TestCase):
                     "actions": {"resultsUrl": "http://cache.example.org/"}
                 }
             with self.subTest(case=case):
-                self.assert_installation_validity(parent, case == "valid")
+                self.validate_request(parent, case == "valid")
 
     def test_shared_contracts_match_standalone_fields(self):
         def properties(path):
