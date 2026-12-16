@@ -31,8 +31,17 @@ spec:
               type: object
               required: [namespaces, components]
               x-kubernetes-validations:
-                - rule: "self.components.size() > 0 || (has(self.allowEmptyComponents) && self.allowEmptyComponents)"
+                - rule: "self.components.size() > 0 || has(self.poolDefaults) || (has(self.allowEmptyComponents) && self.allowEmptyComponents)"
                   message: To retire the final component while keeping the installation, set allowEmptyComponents explicitly.
+                - rule: "!has(oldSelf.poolDefaults) || has(self.poolDefaults)"
+                  message: Keep shared defaults while the installation exists.
+                - rule: >-
+                    !has(oldSelf.poolDefaults) ||
+                    self.namespaces.exists(n, n.name == self.poolDefaults.namespace && has(n.createHelmProviderConfig) && n.createHelmProviderConfig) ==
+                    oldSelf.namespaces.exists(n, n.name == oldSelf.poolDefaults.namespace && has(n.createHelmProviderConfig) && n.createHelmProviderConfig)
+                  message: Keep the provider owner stable for existing pool defaults.
+                - rule: "!has(self.poolDefaults) || self.namespaces.exists(n, n.name == self.poolDefaults.namespace && (!has(n.createHelmProviderConfig) || !n.createHelmProviderConfig || self.poolDefaults.providerConfigRef.name == 'in-cluster') && (n.mode != 'Managed' || n.podSecurity == 'privileged' || !self.poolDefaults.imageProfiles.exists(p, has(p.docker))))"
+                  message: Declare the runner namespace, match the managed provider and use privileged admission for Docker.
                 - rule: "!has(self.prometheus) || !has(self.datadog) || self.prometheus.controllerNamespace == self.datadog.controllerNamespace"
                   message: Both scrapers must use the same controller namespace.
                 - rule: "!has(self.opentelemetry) || !has(self.opentelemetry.controllerNamespace) || ((!has(self.datadog) || self.datadog.controllerNamespace == self.opentelemetry.controllerNamespace) && (!has(self.prometheus) || self.prometheus.controllerNamespace == self.opentelemetry.controllerNamespace))"
@@ -280,6 +289,169 @@ spec:
                       type: integer
                       minimum: 0
                       default: 0
+                poolDefaults:
+                  type: object
+                  description: Shared settings for independently owned pools in one runner namespace.
+                  required: [namespace, providerConfigRef, controllerServiceAccount, github, defaultImageProfile, imageProfiles]
+                  x-kubernetes-validations:
+                    - rule: self.namespace == oldSelf.namespace && self.github == oldSelf.github && self.providerConfigRef == oldSelf.providerConfigRef && self.controllerServiceAccount == oldSelf.controllerServiceAccount
+                      message: Use a new installation to change pool identity.
+                    - rule: self.imageProfiles.exists(p, p.name == self.defaultImageProfile)
+                      message: Select a defined image profile.
+                    - rule: "!self.imageProfiles.exists(p, has(p.docker)) || (has(self.github.runnerGroup) && has(self.scheduling))"
+                      message: Docker profiles require a dedicated worker selector and GitHub group.
+                    - rule: "!has(self.karpenter) || (has(self.scheduling) && self.scheduling.dedicated.key == 'workload')"
+                      message: Managed Karpenter workers use the workload key.
+                    - rule: has(self.karpenter) == has(oldSelf.karpenter)
+                      message: Use a separate installation to change Karpenter ownership.
+                    - rule: has(self.scheduling) == has(oldSelf.scheduling) && (!has(self.scheduling) || self.scheduling == oldSelf.scheduling)
+                      message: Use a new installation to change worker isolation.
+                  properties:
+                    providerConfigRef:
+                      type: object
+                      required: [name]
+                      properties:
+                        name: &name
+                          type: string
+                          maxLength: 63
+                          pattern: '^[a-z]([-a-z0-9]*[a-z0-9])?$'
+                          x-kubernetes-validations:
+                            - rule: "!self.matches('^(y|n|yes|no|true|false|on|off|null)$')"
+                              message: Choose a name that remains a string in the upstream chart.
+                    controllerServiceAccount:
+                      type: object
+                      required: [name, namespace]
+                      x-kubernetes-validations:
+                        - rule: self.name != 'default'
+                          message: Supply the dedicated ARC controller service account.
+                      properties:
+                        name: *name
+                        namespace: *name
+                    github:
+                      type: object
+                      required: [url, secretRef]
+                      x-kubernetes-validations:
+                        - rule: "has(self.runnerGroup) == self.url.matches('^https://github[.]com/[^/]+$')"
+                          message: Specify a group for an organization and omit it for a repository.
+                        - rule: "!has(self.runnerGroup) || !self.runnerGroup.lowerAscii().matches('^(default|y|n|yes|no|true|false|on|off|null)$')"
+                          message: Use a non-default group at an organization URL.
+                      properties:
+                        url:
+                          type: string
+                          maxLength: 160
+                          pattern: '^https://github[.]com/[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?(/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99})?$'
+                        secretRef:
+                          type: object
+                          required: [name]
+                          properties:
+                            name: *name
+                        runnerGroup:
+                          type: string
+                          maxLength: 100
+                          pattern: '^[A-Za-z][A-Za-z0-9_.-]*$'
+                    namespace: *name
+                    defaultImageProfile: *name
+                    imageProfiles:
+                      type: array
+                      minItems: 1
+                      maxItems: 32
+                      x-kubernetes-list-type: map
+                      x-kubernetes-list-map-keys: [name]
+                      items:
+                        type: object
+                        required: [name, runner]
+                        x-kubernetes-validations:
+                          - rule: self == oldSelf
+                            message: Add a new profile name to change images.
+                        properties:
+                          name: *name
+                          runner: &image
+                            type: string
+                            maxLength: 512
+                            pattern: '^(?:[a-z0-9.-]+:[0-9]{1,5}/)?[a-z0-9]+(?:[._/-][a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[a-f0-9]{64}$'
+                          docker: *image
+                    scheduling:
+                      type: object
+                      required: [dedicated]
+                      properties:
+                        dedicated:
+                          type: object
+                          description: Match a worker label and tolerate the corresponding NoSchedule taint.
+                          required: [key, value]
+                          properties:
+                            key:
+                              type: string
+                              maxLength: 63
+                              pattern: '^[a-z]([-a-z0-9]*[a-z0-9])?$'
+                            value: *name
+                    mirror:
+                      type: object
+                      description: HTTPS registry mirror. The optional ConfigMap must contain ca.crt.
+                      required: [host]
+                      properties:
+                        host:
+                          type: string
+                          maxLength: 253
+                          pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$'
+                        port:
+                          type: integer
+                          minimum: 1
+                          maximum: 65535
+                        caConfigMapRef:
+                          type: object
+                          required: [name]
+                          properties:
+                            name: *name
+                    listener:
+                      type: object
+                      required: [caConfigMapRef]
+                      properties:
+                        caConfigMapRef:
+                          type: object
+                          description: Public CA bundle in the listener namespace, under ca-certificates.crt.
+                          required: [name]
+                          properties:
+                            name: *name
+                    cache:
+                      type: object
+                      x-kubernetes-validations:
+                        - rule: has(self.actions) || has(self.buildkit)
+                          message: Configure an Actions results endpoint or a BuildKit cache repository prefix.
+                      properties:
+                        actions:
+                          type: object
+                          required: [resultsUrl]
+                          properties:
+                            resultsUrl:
+                              type: string
+                              description: HTTPS base URL for a runner that supports CUSTOM_ACTIONS_RESULTS_URL.
+                              maxLength: 253
+                              pattern: '^https://[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[A-Za-z0-9_-]+)*/$'
+                        buildkit:
+                          type: object
+                          required: [repositoryPrefix]
+                          properties:
+                            repositoryPrefix:
+                              type: string
+                              description: Registry host and path. The pool appends its namespace and name.
+                              maxLength: 145
+                              pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[a-z0-9]+([._-][a-z0-9]+)*)+$'
+                    karpenter:
+                      type: object
+                      description: Opt in to an installation-owned EKSARCCapacity. Omit to use existing workers.
+                      required: [mode, nodeClass, nodePool]
+                      properties:
+                        mode:
+                          type: string
+                          enum: [Managed]
+                        nodeClass:
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                          minProperties: 1
+                        nodePool:
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                          minProperties: 1
                 allowEmptyComponents:
                   type: boolean
                   default: false

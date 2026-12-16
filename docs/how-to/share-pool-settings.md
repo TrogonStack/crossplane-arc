@@ -1,0 +1,99 @@
+# Share settings between runner pools
+
+Use an [ARCInstallation](../../packages/arc-installation/examples/pool-defaults.yaml.tmpl)
+to own the shared settings in a runner namespace. Each [referencing pool](../../packages/arc/examples/runner-pool-reference.yaml.tmpl)
+owns its Helm release. This works with an existing cluster and controller.
+An installation can also manage the controller through its normal components.
+
+## Prepare the installation
+
+1. [Install the bundle](install-package.md) and confirm both installed XRDs
+   serve the new fields. Wait for the compositions to update before creating
+   references. Restrict write access to platform operators.
+1. Copy the installation example. Set the runner namespace, controller
+   ServiceAccount, GitHub URL, Secret name and approved image digests.
+   Keep the GitHub App Secret in the runner namespace. Restrict organization
+   groups to approved repositories and workflows on GitHub.
+1. Choose one trust boundary per installation. For restricted execution use
+   a restricted namespace and omit the Docker image. The Docker example needs
+   a privileged namespace, dedicated group, worker label and matching
+   NoSchedule taint. Verify the workers before routing jobs.
+1. When reusing a ProviderConfig, omit `createHelmProviderConfig` and name
+   the existing object in `poolDefaults.providerConfigRef`. To create one,
+   use the example's `in-cluster` setting in an unused namespace or one where
+   that name is free. Keep [Helm access](../reference/runner-pool-rbac.md)
+   under a stable platform owner. A pool cannot take over a provider from an
+   older release.
+1. Sync the installation and wait for Ready and Synced. The installation
+   can have an empty component list when it provides pool defaults.
+   Keep independently reconciled pools outside `components`.
+
+## Register a pool
+
+Choose a fresh name. For a trusted Docker pool, explicitly select the profile
+and repeat the installation's approved group.
+
+```yaml
+apiVersion: arc.trogonstack.github.io/v1alpha1
+kind: ARCRunnerPool
+metadata:
+  name: linux-builds
+  namespace: arc-trusted
+spec:
+  installationRef:
+    name: builds
+  github:
+    runnerGroup: trusted-builds
+  capacity:
+    max: 2
+  runner:
+    profile: trusted-dind
+    size: medium
+```
+
+Use `runner: {profile: restricted}` and omit `github` for a restricted
+pool. A reference inherits the provider, controller, GitHub registration,
+placement, listener CA and monitoring. It cannot override these or inject
+other images. Select independent [runner and Docker budgets](../reference/runner-pool.md#isolation-and-resource-limits)
+on each pool. Trusted Docker also inherits the optional HTTPS `mirror`
+and [cache settings](runner-cache.md) from `poolDefaults`.
+
+## Roll out image updates
+
+Add a named entry to `poolDefaults.imageProfiles` with a digest-pinned
+`runner` and, for Docker, a digest-pinned `docker`. Set the canary's
+`runner.imageProfile` to that name. Keep the old profile until all
+consumers have moved. Once verified, change `defaultImageProfile` for
+pools without an explicit selection. Roll back by selecting the previous
+name. Pool reconciliation reads the installation again on its next pass.
+
+## Choose worker ownership
+
+Omit `poolDefaults.karpenter` to keep existing workers. The installation
+creates no cloud resources by default. To opt in on EKS, first install
+Karpenter and the separate [EKSARCCapacity API and permissions](deploy-with-crossplane.md#add-dedicated-eks-workers-when-needed).
+Grant the [installation capacity role](../../packages/arc-installation/setup/capacity-rbac.yaml)
+only for this option. The bootstrap tool selects these APIs and grants when
+given an installation with managed capacity.
+
+Set `poolDefaults.scheduling.dedicated.key` to `workload`. Under
+`poolDefaults.karpenter` set `mode: Managed` and supply the `nodeClass`
+and `nodePool` fields from the [capacity example](../../packages/eks-arc-capacity/examples/capacity.yaml.tmpl).
+Use your actual selectors, identity and fleet limits. The installation
+creates an EKSARCCapacity named `<installation>-workers` with the dedicated
+value as its workload label and taint. Reserve that name for all three
+resources, including the NodePool and EC2NodeClass. The pool's `capacity.max`
+limits runners independently of Karpenter limits and cloud quotas.
+
+## Verify and retire safely
+
+1. Check the listener, the actual worker placement and a representative job
+   using the [migration guide](migrate-arc.md). Verify metrics at the backend.
+   An installation discovery label alone does not configure a scraper.
+1. Drain a pool by setting both capacity bounds to zero. Keep the
+   installation, provider, grants and workers available through Helm cleanup.
+   The installation does not track external pools in its component status.
+1. Retire all consumers before removing the installation. Deleting it can
+   remove managed namespaces, providers and worker capacity. A pool refuses
+   to bind its existing release to a replacement installation with the same
+   name. Use a new pool to change its installation or trust profile.

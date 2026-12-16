@@ -18,9 +18,81 @@ spec:
         inline:
           template: |
             {{ $xr := getCompositeResource . }}
-            {{ $s := $xr.spec }}
+            {{ $s := deepCopy $xr.spec }}
             {{ $profile := $s.runner.profile | default "restricted" }}
             {{ $trusted := eq $profile "trusted-dind" }}
+            {{ $release := getComposedResource . "runner-pool" | default dict }}
+            {{ $owner := "" }}
+            {{ if $s.installationRef }}
+            ---
+            apiVersion: meta.gotemplating.fn.crossplane.io/v1alpha1
+            kind: ExtraResources
+            requirements:
+              installation:
+                apiVersion: arc.trogonstack.github.io/v1alpha1
+                kind: ARCInstallation
+                matchName: {{ $s.installationRef.name | quote }}
+            {{ end }}
+            {{ if or (not $s.installationRef) (hasKey (default dict .requiredResources) "installation") }}
+            {{ if $s.installationRef }}
+            {{ $matches := getExtraResources . "installation" }}
+            {{ if ne (len $matches) 1 }}{{ fail "Referenced ARCInstallation is missing" }}{{ end }}
+            {{ $installation := (first $matches).resource }}
+            {{ $owner = $installation.metadata.uid | default "" }}
+            {{ $previous := get ($release.metadata.annotations | default dict) "arc.trogonstack.github.io/installation-uid" }}
+            {{ if or $installation.metadata.deletionTimestamp (and $previous (ne $previous $owner)) }}
+            {{ fail "Installation was removed or replaced. Create a separate pool" }}
+            {{ end }}
+            {{ if and (not $release) (or (ne (getResourceCondition "Ready" $installation).Status "True") (ne (getResourceCondition "Synced" $installation).Status "True")) }}
+            {{ fail "Wait for the referenced ARCInstallation to be Ready and Synced" }}
+            {{ end }}
+            {{ $platform := $installation.spec }}
+            {{ $defaults := $platform.poolDefaults }}
+            {{ if or (not $defaults) (ne $defaults.namespace $xr.metadata.namespace) }}
+            {{ fail "Installation does not provide defaults for this namespace" }}
+            {{ end }}
+            {{ if and (or $trusted $s.github.runnerGroup) (ne ($s.github.runnerGroup | default "") ($defaults.github.runnerGroup | default "")) }}
+            {{ fail "The runner group must match the installation" }}
+            {{ end }}
+            {{ range $field := list "providerConfigRef" "controllerServiceAccount" "github" "scheduling" "listener" }}
+            {{ if hasKey $defaults $field }}{{ $_ := set $s $field (get $defaults $field) }}{{ end }}
+            {{ end }}
+            {{ $version := $s.runner.imageProfile | default $defaults.defaultImageProfile }}
+            {{ $images := dict }}
+            {{ range $defaults.imageProfiles }}{{ if eq .name $version }}{{ $images = . }}{{ end }}{{ end }}
+            {{ if not $images.runner }}{{ fail "Unknown runner image profile" }}{{ end }}
+            {{ $_ := set $s.runner "image" $images.runner }}
+            {{ if $trusted }}
+            {{ if not $images.docker }}{{ fail "This image profile does not permit Docker" }}{{ end }}
+            {{ $docker := $s.docker | default dict }}
+            {{ $_ := set $docker "image" $images.docker }}
+            {{ with $defaults.mirror }}{{ $_ := set $docker "mirror" . }}{{ end }}
+            {{ $_ := set $s "docker" $docker }}
+            {{ with $defaults.cache }}{{ $_ := set $s "cache" . }}{{ end }}
+            {{ end }}
+            {{ range list $platform.datadog $platform.opentelemetry $platform.prometheus }}
+            {{ if and . .controllerNamespace (ne .controllerNamespace $defaults.controllerServiceAccount.namespace) }}
+            {{ fail "Listener and monitoring namespaces must match" }}
+            {{ end }}
+            {{ end }}
+            {{ if or $platform.datadog $platform.prometheus (ne ($platform.opentelemetry.mode | default "Existing") "Disabled") }}
+            {{ $_ := set $s "monitoring" (dict "installation" $installation.metadata.name "datadog" (not (empty $platform.datadog))) }}
+            {{ end }}
+            {{ end }}
+            {{ if $s.monitoring.datadog }}
+            {{ $tags := list (printf "arc_installation:%s" $s.monitoring.installation) }}
+            {{ $endpoint := "http://%%host%%:8080/metrics" }}
+            {{ $metrics := list (dict "gha_assigned_jobs" "jobs.assigned") (dict "gha_running_jobs" "jobs.running")
+                (dict "gha_registered_runners" "runners.registered") (dict "gha_desired_runners" "runners.desired")
+                (dict "gha_max_runners" "runners.max") (dict "gha_started_jobs" "jobs.started") (dict "gha_completed_jobs" "jobs.completed") }}
+            {{ $instances := list (dict "namespace" "arc" "service" "arc" "openmetrics_endpoint" $endpoint "tags" $tags "metrics" $metrics) }}
+            {{ range $metric, $state := dict "gha_idle_runners" "available" "gha_busy_runners" "busy" }}
+            {{ $workerTags := append $tags (printf "cicd.worker.state:%s" $state) }}
+            {{ $instances = append $instances (dict "namespace" "cicd" "service" "arc" "openmetrics_endpoint" $endpoint "tags" $workerTags "metrics" (list (dict $metric "worker.count"))) }}
+            {{ end }}
+            {{ $check := dict "openmetrics" (dict "init_config" (dict) "instances" $instances) | mustToJson }}
+            {{ $_ := set $s.monitoring "listenerAnnotations" (dict "ad.datadoghq.com/listener.checks" $check) }}
+            {{ end }}
             {{ if or (not (has $profile (list "restricted" "trusted-dind"))) (ne $trusted (hasKey $s "docker")) }}
             {{ fail "Only trusted-dind pools accept and require Docker settings" }}
             {{ end }}
@@ -29,6 +101,9 @@ spec:
             {{ end }}
             {{ if or (hasKey $s "values") (hasKey $s "patchesFrom") (hasKey $s "template") }}
             {{ fail "Runner pools do not accept chart overrides, templates or patches" }}
+            {{ end }}
+            {{ if and (hasKey $s "cache") (not $trusted) }}
+            {{ fail "Only trusted-dind pools accept cache settings" }}
             {{ end }}
             {{ $sizes := dict
                 "small" (dict "requests" (dict "cpu" "500m" "memory" "1Gi" "ephemeral-storage" "1Gi") "limits" (dict "cpu" "2" "memory" "4Gi" "ephemeral-storage" "10Gi"))
@@ -39,8 +114,8 @@ spec:
             {{ $mirror := $s.docker.mirror | default dict }}
             {{ $registry := $mirror.host | default "" }}
             {{ if $mirror.port }}{{ $registry = printf "%s:%d" $registry (int $mirror.port) }}{{ end }}
-            {{ $release := getComposedResource . "runner-pool" | default dict }}
             {{ $ready := and (eq (getResourceCondition "Ready" $release).Status "True") (eq (getResourceCondition "Synced" $release).Status "True") }}
+            ---
             apiVersion: helm.m.crossplane.io/v1beta1
             kind: Release
             metadata:
@@ -48,6 +123,9 @@ spec:
               namespace: {{ $xr.metadata.namespace | quote }}
               annotations:
                 {{ setResourceNameAnnotation "runner-pool" }}
+                {{- if $owner }}
+                arc.trogonstack.github.io/installation-uid: {{ $owner | quote }}
+                {{- end }}
                 crossplane.io/external-name: {{ $xr.metadata.name | quote }}
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready | quote }}
             spec:
@@ -137,11 +215,18 @@ spec:
                           image: {{ $s.runner.image | quote }}
                           command: [/home/runner/run.sh]
                           securityContext: {{ $security | mustToJson }}
-                          resources: {{ get $sizes ($s.runner.size | default "small") | mustToJson }}
+                          resources: {{ $s.runner.resources | default (get $sizes ($s.runner.size | default "small")) | mustToJson }}
                           {{- if $trusted }}
                           env:
                             - {name: DOCKER_HOST, value: "unix:///var/run/docker.sock"}
                             - {name: RUNNER_WAIT_FOR_DOCKER_IN_SECONDS, value: "120"}
+                            {{- with $s.cache.actions.resultsUrl }}
+                            - {name: CUSTOM_ACTIONS_RESULTS_URL, value: {{ . | quote }}}
+                            {{- end }}
+                            {{- with $s.cache.buildkit.repositoryPrefix }}
+                            - name: ARC_BUILDKIT_CACHE_REPOSITORY
+                              value: {{ printf "%s/%s/%s" . $xr.metadata.namespace $xr.metadata.name | quote }}
+                            {{- end }}
                           volumeMounts:
                             - {name: work, mountPath: /home/runner/_work}
                             - {name: dind-sock, mountPath: /var/run}
@@ -160,7 +245,7 @@ spec:
                           image: {{ $s.docker.image | quote }}
                           restartPolicy: Always
                           securityContext: {privileged: true}
-                          resources: {{ get $sizes ($s.docker.size | default "small") | mustToJson }}
+                          resources: {{ $s.docker.resources | default (get $sizes ($s.docker.size | default "small")) | mustToJson }}
                           args:
                             - dockerd
                             - --host=unix:///var/run/docker.sock
@@ -194,3 +279,4 @@ spec:
                             items: [{key: ca.crt, path: ca.crt}]
                         {{- end }}
                       {{- end }}
+            {{ end }}

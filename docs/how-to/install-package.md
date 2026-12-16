@@ -2,7 +2,7 @@
 
 Download the verified release archive, for example `crossplane-arc-v0.1.0.zip`, and verify its SHA-256 against the GitHub release asset digest. Extract `configuration.yaml` and `release.json` together. Use the archived Configuration once per Crossplane 2.5+ cluster, then submit an [ARCInstallation](../../packages/arc-installation/examples/shared-controller.yaml.tmpl) for each independently managed installation.
 
-The [bundle template](../../packages/crossplane-arc/crossplane.yaml.tmpl) declares dependencies on `arc`, `arc-installation` and `arc-services`. Each child owns its [APIs](../reference/configurations.md). The [publisher](publish-packages.md) pins each child by its manifest digest. The archived Configuration references the bundle by digest and records the version in a label. Only the archived file is ready to sync. Installing the bundle creates no runner pools, ARC controllers, caches or AWS resources.
+The [bundle template](../../packages/crossplane-arc/crossplane.yaml.tmpl) declares dependencies on `arc`, `arc-installation` and `arc-services`. Each child owns its [APIs](../reference/configurations.md). The [publisher](publish-packages.md) pins each child by its manifest digest. The archived Configuration references the bundle by digest and records the version in a label. Use the archived file for a new installation. Installing the bundle creates no runner pools, ARC controllers, caches or AWS resources.
 
 ## Check existing ownership
 
@@ -50,9 +50,28 @@ Review and sync only the required grants and missing ProviderConfigs. The `permi
 
 Check that the installed release serves the requested API. The 0.1.0 bundle predates `ARCRunnerPool`. Sync the edited request, check its status and listener, then [verify a job for the selected profile](deploy-with-crossplane.md#register-the-pool). For another runner pool, update the request and relevant grants. Leave the cluster-wide package in place.
 
+## Upgrade the bundle and its dependencies
+
+Crossplane can resolve missing packages without upgrading existing ones. For clusters
+that track the bundle and its dependencies explicitly, use `upgrade.yaml` from the
+verified release ZIP. It pins the child Configurations and the bundle to the digests
+in `release.json`. It leaves the Helm provider and functions under their current owners.
+
+For an older archive without `upgrade.yaml`, use the [offline renderer](../../tools/render_upgrade.py)
+with the extracted inventory from the verified archive. This command needs Python
+3.11+ and PyYAML. It does not contact the cluster or authenticate the input.
+
+```sh
+python3 tools/render_upgrade.py release.json > candidate.yaml
+```
+
+1. Compare each rendered name and package source with the installed Configurations and lock. The renderer uses the default resolver names and GHCR sources. Stop if an object has a different name, source or owner. Review any dependency constraints from other packages.
+1. Replace the previous bundle and child pins together in their existing GitOps owner. Do not sync both `configuration.yaml` and `upgrade.yaml`. They declare the same bundle. Keep native dependency resolution enabled.
+1. Verify the installed digests and health as for a new install before changing runner pools. A single GitOps change can still reconcile in stages. For rollback, review API compatibility before restoring the complete previous pin set.
+
 ## Test package creation locally
 
-Run the same verification task as the pull request from the repository root with [mise](https://mise.jdx.dev/). The tests stage and extract the packages in a temporary loopback registry and check that retries reuse the archive without rebuilding. They exercise both distribution paths without contacting GHCR, Upbound or a cluster.
+Run the same verification task as the pull request from the repository root with [mise](https://mise.jdx.dev/). The tests stage and extract the packages in a temporary loopback registry and check that retries reuse the archive without rebuilding. Publication tests use loopback registries. Pool tests use Docker and pull public function images and the digest-pinned ARC Helm chart. No cluster is required.
 
 ```sh
 mise run github:workflows:publish:verify
