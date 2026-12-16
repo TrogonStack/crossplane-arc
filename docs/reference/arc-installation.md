@@ -34,7 +34,36 @@ optional worker capacity independently of any Helm release.
 
 The [Composition](../../packages/arc-installation/apis/composition.yaml) waits for managed namespaces to become Active. It then creates the selected policies, trust bundles, Helm configurations, ExternalSecret and monitors. It waits for the bootstrap objects, including ExternalSecret readiness, before creating the controller and services. Pools follow when those components report Ready. Monitors contribute to installation readiness independently. A dependency losing readiness leaves already-created children in place.
 
-Use a privileged, dedicated namespace for Docker-in-Docker and host-mounted BuildKit. Limit access to trusted workflows. Set the controller and listener security contexts for restricted admission as shown in the example. Listeners run in the controller namespace.
+Use a privileged, dedicated namespace for Docker-in-Docker and host-mounted BuildKit. Limit access to trusted workflows. Listeners run in the controller namespace and have their own security settings.
+
+## Controller pod profile
+
+On an `ARCController` component, set `controllerPod.profile` to `restricted`
+alongside the child `spec`. The [complete example](../../packages/arc-installation/examples/installation.yaml.tmpl)
+uses the CA bundle distributed to the controller namespace. For an existing
+ConfigMap in that namespace, use the following component fields.
+
+```yaml
+controllerPod:
+  profile: restricted
+  caConfigMapRef:
+    name: public-roots
+```
+
+The profile runs the controller as a non-root user with the runtime's default
+seccomp profile. It drops all capabilities, disables privilege escalation and
+makes the root filesystem read-only. The composition rejects chart overrides
+for `podSecurityContext` and `securityContext` when the profile is selected.
+
+With `trustCA: true`, the profile mounts the distributed `ca-certificates`
+ConfigMap and rejects a different reference. Otherwise, `caConfigMapRef`
+selects a ConfigMap containing the complete bundle in `ca-certificates.crt`.
+Omit the reference to use the image's trust store. When mounting a bundle,
+the profile owns `env`, `volumes` and `volumeMounts` in `spec.values`.
+Remove those overrides when enabling the mount.
+
+Omit `controllerPod` to keep managing these settings through Helm values.
+Standalone `ARCController` requests continue to use their chart values.
 
 ## Network access
 
@@ -49,7 +78,7 @@ Adding `network` selects **all pods in that namespace** for ingress and egress i
 
 Install External Secrets Operator with the `external-secrets.io/v1` API and authorize the named SecretStore or ClusterSecretStore. Point `githubApp.remoteKey` at a record with properties `github_app_id`, `github_app_installation_id` and `github_app_private_key`. For a store holding only a raw private key, supply the public numeric IDs as strings under `githubApp.identifiers.appId` and `githubApp.identifiers.installationId`. External Secrets renders the three fields in the target Secret. Keep private keys out of requests. Omit `githubApp` to reuse a Secret.
 
-Provide a complete trust bundle, including required public roots, outside the distribution targets. Each recipient gets ConfigMap `ca-certificates` with key `ca-certificates.crt`. The installation sets `caConfigMapName` for selected build and cache services. Configure the controller and listener mounts in chart values as in the example. Job images and Docker daemons have their own trust stores. After CA rotation check the mounted file and restart workloads that cache roots.
+Provide a complete trust bundle, including required public roots, outside the distribution targets. Each recipient gets ConfigMap `ca-certificates` with key `ca-certificates.crt`. The installation sets `caConfigMapName` for selected build and cache services. Use the [controller pod profile](#controller-pod-profile) for the controller and configure listener trust separately. Job images and Docker daemons have their own trust stores. After CA rotation check the mounted file and restart workloads that cache roots.
 
 ## Metrics and alerts
 

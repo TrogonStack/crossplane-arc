@@ -52,6 +52,9 @@ def scrape(receiver):
 class InstallationTelemetryTests(unittest.TestCase):
     def test_disabled_preserves_component_specs(self):
         request = installation({"mode": "Disabled"})
+        controller = one(request["spec"]["components"], "ARCController")
+        del controller["controllerPod"]
+        controller["spec"]["values"]["securityContext"] = {"runAsUser": 1001}
         _, initial = render_request(PACKAGE, request)
         _, resources = render_request(PACKAGE, request, observed=ready(initial))
         self.assertCountEqual(

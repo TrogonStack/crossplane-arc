@@ -485,6 +485,9 @@ spec:
                   items:
                     type: object
                     required: [kind, name, namespace, spec]
+                    x-kubernetes-validations:
+                      - rule: "!has(self.controllerPod) || self.kind == 'ARCController'"
+                        message: controllerPod requires ARCController.
                     properties:
                       kind:
                         type: string
@@ -500,6 +503,23 @@ spec:
                         type: string
                         maxLength: 63
                         pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                      controllerPod:
+                        type: object
+                        description: Configure the ARC controller pod and use the namespace CA when trustCA is enabled.
+                        required: [profile]
+                        properties:
+                          profile:
+                            type: string
+                            enum: [restricted]
+                          caConfigMapRef:
+                            type: object
+                            description: ConfigMap in the controller namespace containing ca-certificates.crt. With trustCA, only ca-certificates is allowed.
+                            required: [name]
+                            properties:
+                              name:
+                                type: string
+                                maxLength: 63
+                                pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
                       spec:
                         type: object
                         minProperties: 1

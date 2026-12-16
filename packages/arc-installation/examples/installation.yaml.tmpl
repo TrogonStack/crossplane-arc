@@ -66,6 +66,8 @@ spec:
     alertMessage: Check the ARC controller, listener and runner pool.
   components:
     - kind: ARCController
+      controllerPod:
+        profile: restricted
       name: arc
       namespace: arc-systems
       spec:
@@ -80,25 +82,6 @@ spec:
             limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 256Mi}
           serviceAccount:
             name: arc-gha-rs-controller
-          podSecurityContext:
-            runAsNonRoot: true
-            seccompProfile: {type: RuntimeDefault}
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: {drop: [ALL]}
-          env:
-            - name: SSL_CERT_FILE
-              value: /etc/ca-bundle/ca-certificates.crt
-            - name: SSL_CERT_DIR
-              value: /etc/ca-bundle
-          volumeMounts:
-            - name: ca
-              mountPath: /etc/ca-bundle
-              readOnly: true
-          volumes:
-            - name: ca
-              configMap: {name: ca-certificates}
     - kind: ARCRegistryMirror
       name: registry-mirror
       namespace: registry-mirror
