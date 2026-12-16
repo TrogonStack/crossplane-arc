@@ -22,14 +22,18 @@ def require_ready(obj, *conditions):
     label = f"{obj['kind']}/{meta['name']}"
     if meta.get("deletionTimestamp") or obj["spec"].get("skipDependencyResolution"):
         raise ValueError(f"{label} is deleting or skips dependency resolution")
+    generation = meta.get("generation")
+    if type(generation) is not int or generation < 1:
+        raise ValueError(f"{label} needs a valid generation")
     for name in conditions:
         states = [
-            c.get("status")
-            for c in obj.get("status", {}).get("conditions", [])
-            if c["type"] == name
+            c for c in obj.get("status", {}).get("conditions", []) if c["type"] == name
         ]
-        if states != ["True"]:
+        if len(states) != 1 or states[0].get("status") != "True":
             raise ValueError(f"{label} needs {name}=True")
+        observed = states[0].get("observedGeneration")
+        if type(observed) is not int or observed != generation:
+            raise ValueError(f"{label} needs {name} for generation {generation}")
 
 
 def verify_revision(items, package, ref, entry, count):

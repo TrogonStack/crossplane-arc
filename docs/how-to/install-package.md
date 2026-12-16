@@ -46,8 +46,9 @@ kubectl get configurations.pkg.crossplane.io,providers.pkg.crossplane.io,functio
 
 Wait for the check to pass before changing pools. Each package must report
 `Installed` and `Healthy`. Its current revision must be active, healthy, owned
-by that package and pinned to the same digest as the lock. The check also
-compares dependency constraints and counts. It ignores inactive revisions
+by that package and pinned to the same digest as the lock. Each required
+condition must report the current generation of its own package or revision.
+The check also compares dependency constraints and counts. It ignores inactive revisions
 and unrelated lock entries. If reconciliation is in progress, collect a fresh
 inventory. If a mismatch persists, review the [upgrade pins](#upgrade-the-bundle-and-its-dependencies).
 
