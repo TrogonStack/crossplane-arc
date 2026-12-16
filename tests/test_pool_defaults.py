@@ -21,8 +21,12 @@ def read(file):
 def platform():
     obj = read("arc-installation/examples/pool-defaults.yaml.tmpl")
     obj["metadata"]["uid"] = "original"
+    obj["metadata"]["generation"] = 8
     obj["status"] = {
-        "conditions": [{"type": t, "status": "True"} for t in ["Ready", "Synced"]]
+        "conditions": [
+            {"type": t, "status": "True", "observedGeneration": 8}
+            for t in ["Ready", "Synced"]
+        ]
     }
     return obj
 
@@ -298,6 +302,20 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
             ):
                 resolve(request, parent)
             self.assertIn(message, ctx.exception.stderr)
+
+    def test_first_release_requires_current_installation_conditions(self):
+        for name, observed in (("Ready", 7), ("Synced", 7), ("Ready", None)):
+            with self.subTest(condition=name, observed_generation=observed):
+                parent = platform()
+                conditions = parent["status"]["conditions"]
+                condition = next(c for c in conditions if c["type"] == name)
+                if observed is None:
+                    del condition["observedGeneration"]
+                else:
+                    condition["observedGeneration"] = observed
+                with self.assertRaises(subprocess.CalledProcessError) as ctx:
+                    resolve(pool(), parent)
+                self.assertIn("Ready and Synced", ctx.exception.stderr)
 
     def test_replacement_is_rejected_and_degraded_installation_allows_drain(self):
         parent, request = platform(), pool()
