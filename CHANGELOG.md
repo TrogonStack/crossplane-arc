@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.4.0...crossplane-arc@v0.5.0) (2026-12-16)
+
+
+### Features
+
+* let runner pools opt into Karpenter disruption protection ([#19](https://github.com/TrogonStack/crossplane-arc/issues/19)) ([f35dd7d](https://github.com/TrogonStack/crossplane-arc/commit/f35dd7dfe73cdfe8e8f72f26b356bf677427d7ff))
+
 ## [0.4.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.3.1...crossplane-arc@v0.4.0) (2026-12-16)
 
 
