@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.6.0...crossplane-arc@v0.7.0) (2026-12-16)
+
+
+### Features
+
+* support ephemeral tool storage for runner pools ([#23](https://github.com/TrogonStack/crossplane-arc/issues/23)) ([d63d028](https://github.com/TrogonStack/crossplane-arc/commit/d63d0281e08b49939b2469b9c225d18add5b1bc4))
+
 ## [0.6.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.5.0...crossplane-arc@v0.6.0) (2026-12-16)
 
 
