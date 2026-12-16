@@ -211,6 +211,52 @@ class PoolDefaultsTests(unittest.TestCase):
                         self.assertEqual(annotations.pop(key), "true")
                     self.assertNotIn(key, json.dumps(objects))
 
+    def test_ephemeral_tool_storage_only_changes_the_runner(self):
+        def render(request):
+            result = validate(request)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            if "installationRef" in request["spec"]:
+                release = resolve(request, platform())
+            else:
+                release = compose(request)
+            objects = {obj["kind"]: obj for obj in chart_objects(release)}
+            return objects["AutoscalingRunnerSet"]["spec"]
+
+        root = "/home/runner/arc-tools"
+        paths = {
+            "XDG_CACHE_HOME": f"{root}/cache",
+            "XDG_DATA_HOME": f"{root}/share",
+            "CARGO_HOME": f"{root}/cargo",
+            "RUSTUP_HOME": f"{root}/rustup",
+        }
+        for referenced in (False, True):
+            for docker in (False, True):
+                with self.subTest(referenced=referenced, docker=docker):
+                    request = pool() if referenced else example(docker)
+                    spec = request["spec"]
+                    if referenced and not docker:
+                        spec["runner"] = {"profile": "restricted"}
+                        del spec["github"]
+                    expected = render(request)
+                    for key in ("arc-tools", *paths):
+                        self.assertNotIn(key, json.dumps(expected))
+
+                    pod = expected["template"]["spec"]
+                    (runner,) = pod["containers"]
+                    limit = runner["resources"]["limits"]["ephemeral-storage"]
+                    pod.setdefault("volumes", []).append(
+                        {"name": "arc-tools", "emptyDir": {"sizeLimit": limit}}
+                    )
+                    runner.setdefault("volumeMounts", []).append(
+                        {"name": "arc-tools", "mountPath": root}
+                    )
+                    runner.setdefault("env", []).extend(
+                        {"name": key, "value": path} for key, path in paths.items()
+                    )
+                    spec["runner"]["toolStorage"] = "ephemeral"
+                    # Compare the entire scale set, including the listener and Docker.
+                    self.assertEqual(render(request), expected)
+
     def test_reference_failures(self):
         for case, message in [
             ("missing", "is missing"),

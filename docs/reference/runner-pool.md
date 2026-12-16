@@ -82,6 +82,34 @@ worker isolation, namespace quotas and network policies separately.
 Restrict writes to platform operators. The API cannot verify the GitHub
 group policy, node isolation or image contents.
 
+## Ephemeral tool storage
+
+Set `spec.runner.toolStorage: ephemeral` to move tool data off the runner
+container's writable layer. Both profiles support this setting on standalone
+pools and pools that reference an installation. Omit it to keep the image's
+defaults.
+
+Only the runner mounts the disk-backed `emptyDir` at `/home/runner/arc-tools`.
+It stays separate from the workspace shared with Docker. The runner receives
+these fixed paths.
+
+| Variable | Directory |
+| --- | --- |
+| `XDG_CACHE_HOME` | `/home/runner/arc-tools/cache` |
+| `XDG_DATA_HOME` | `/home/runner/arc-tools/share` |
+| `CARGO_HOME` | `/home/runner/arc-tools/cargo` |
+| `RUSTUP_HOME` | `/home/runner/arc-tools/rustup` |
+
+The volume starts empty and disappears with the pod. Its `sizeLimit` matches
+the runner's `ephemeral-storage` limit. It adds no disk reservation. Budget
+for tool data, work files, logs and writable layers together. Node disk
+pressure can cause eviction before the volume reaches its limit.
+
+Tools must honor these variables. Images with preinstalled toolchains or
+configuration in the original home directories may need a setup step to
+restore them. The pool leaves `PATH` unchanged. Use the resolved tool paths
+in [cache steps](../how-to/runner-cache.md).
+
 ## Karpenter disruption
 
 Set `spec.runner.karpenterDoNotDisrupt: true` for jobs that cannot resume

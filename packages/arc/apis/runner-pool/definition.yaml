@@ -125,6 +125,10 @@ spec:
                       type: string
                       enum: [restricted, trusted-dind]
                       default: restricted
+                    toolStorage:
+                      type: string
+                      enum: [ephemeral]
+                      description: Place XDG cache and data, Cargo and rustup homes on a runner-only disk volume for the life of the pod.
                     karpenterDoNotDisrupt:
                       type: boolean
                       description: Ask Karpenter to avoid voluntary disruption of runner pods. Disabled by default.
