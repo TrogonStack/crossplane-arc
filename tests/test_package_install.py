@@ -7,6 +7,10 @@ from unittest.mock import patch
 from tools import bootstrap, check_install, release
 
 
+def healthy(condition, generation):
+    return {"type": condition, "status": "True", "observedGeneration": generation}
+
+
 def package(kind, name, ref):
     return {
         "kind": kind,
@@ -58,16 +62,17 @@ class PackageInstallTests(unittest.TestCase):
             revision = f"{name}-current"
             obj = package(kind, name, ref)
             obj["apiVersion"] = api
+            obj["metadata"]["generation"] = 2
             obj["status"] = {
                 "currentRevision": revision,
                 "currentIdentifier": ref,
                 "conditions": [
-                    {"type": "Installed", "status": "True"},
-                    {"type": "Healthy", "status": "True"},
+                    healthy("Installed", 2),
+                    healthy("Healthy", 2),
                 ],
             }
             items[image] = obj
-            status = {"conditions": [{"type": "RevisionHealthy", "status": "True"}]}
+            status = {"conditions": [healthy("RevisionHealthy", 3)]}
             edges = []
             if kind == "Configuration":
                 status.update(
@@ -78,19 +83,22 @@ class PackageInstallTests(unittest.TestCase):
                 for edge in edges:
                     edge["constraints"] = edge.pop("version")
             else:
-                status["conditions"].append(
-                    {"type": "RuntimeHealthy", "status": "True"}
-                )
+                status["conditions"].append(healthy("RuntimeHealthy", 3))
             owner = {
                 "apiVersion": api,
                 "kind": kind,
                 "controller": True,
-                **obj["metadata"],
+                "name": name,
+                "uid": obj["metadata"]["uid"],
             }
             items[image + "-revision"] = {
                 "apiVersion": api,
                 "kind": kind + "Revision",
-                "metadata": {"name": revision, "ownerReferences": [owner]},
+                "metadata": {
+                    "name": revision,
+                    "generation": 3,
+                    "ownerReferences": [owner],
+                },
                 "spec": {"image": ref, "desiredState": "Active"},
                 "status": status,
             }
@@ -197,9 +205,40 @@ class PackageInstallTests(unittest.TestCase):
             ("provider-helm-revision", "RuntimeHealthy"),
             ("function-go-templating-revision", "RuntimeHealthy"),
         ):
-            conditions = items[name]["status"]["conditions"]
+            status = items[name]["status"]
+            conditions = status["conditions"]
             state = next(c for c in conditions if c["type"] == condition)
-            self.assert_invalid_changes(items, (name, state, {"status": "False"}))
+            others = [c for c in conditions if c is not state]
+            generation = items[name]["metadata"]["generation"]
+            with self.subTest(name=name, condition=condition):
+                self.assert_invalid_changes(
+                    items,
+                    ("missing", status, {"conditions": others}),
+                    ("false", state, {"status": "False"}),
+                    ("stale", state, {"observedGeneration": generation - 1}),
+                    ("future", state, {"observedGeneration": generation + 1}),
+                    ("noninteger", state, {"observedGeneration": float(generation)}),
+                )
+                with patch.dict(state), self.assertRaises(ValueError):
+                    del state["observedGeneration"]
+                    self.verify_installed(items)
+
+    def test_generations_must_be_positive_integers_even_when_conditions_match(self):
+        for name in ("arc", "provider-helm-revision"):
+            for generation in (None, 0, -1, True, 1.5, "1"):
+                items = self.installed_inventory()
+                obj = items[name]
+                if generation is None:
+                    del obj["metadata"]["generation"]
+                else:
+                    obj["metadata"]["generation"] = generation
+                for state in obj["status"]["conditions"]:
+                    state["observedGeneration"] = generation
+                with (
+                    self.subTest(name=name, generation=generation),
+                    self.assertRaises(ValueError),
+                ):
+                    self.verify_installed(items)
 
     def test_installed_packages_need_one_owned_active_revision(self):
         items = self.installed_inventory()
