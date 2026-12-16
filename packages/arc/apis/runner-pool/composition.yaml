@@ -21,6 +21,7 @@ spec:
             {{ $s := deepCopy $xr.spec }}
             {{ $profile := $s.runner.profile | default "restricted" }}
             {{ $trusted := eq $profile "trusted-dind" }}
+            {{ $tools := eq ($s.runner.toolStorage | default "") "ephemeral" }}
             {{ $release := getComposedResource . "runner-pool" | default dict }}
             {{ $owner := "" }}
             {{ if $s.installationRef }}
@@ -233,8 +234,9 @@ spec:
                           command: [/home/runner/run.sh]
                           securityContext: {{ $security | mustToJson }}
                           resources: {{ $runnerResources | mustToJson }}
-                          {{- if $trusted }}
+                          {{- if or $trusted $tools }}
                           env:
+                            {{- if $trusted }}
                             - {name: DOCKER_HOST, value: "unix:///var/run/docker.sock"}
                             - {name: RUNNER_WAIT_FOR_DOCKER_IN_SECONDS, value: "120"}
                             - name: RUNNER_JOB_CPUS
@@ -252,9 +254,22 @@ spec:
                             - name: ARC_BUILDKIT_CACHE_REPOSITORY
                               value: {{ printf "%s/%s/%s" . $xr.metadata.namespace $xr.metadata.name | quote }}
                             {{- end }}
+                            {{- end }}
+                            {{- if $tools }}
+                            - {name: XDG_CACHE_HOME, value: /home/runner/arc-tools/cache}
+                            - {name: XDG_DATA_HOME, value: /home/runner/arc-tools/share}
+                            - {name: CARGO_HOME, value: /home/runner/arc-tools/cargo}
+                            - {name: RUSTUP_HOME, value: /home/runner/arc-tools/rustup}
+                            {{- end }}
                           volumeMounts:
+                            {{- if $trusted }}
                             - {name: work, mountPath: /home/runner/_work}
                             - {name: dind-sock, mountPath: /var/run}
+                            {{- end }}
+                            {{- if $tools }}
+                            - {name: arc-tools, mountPath: /home/runner/arc-tools}
+                            {{- end }}
+                      {{- if $trusted }}
                       initContainers:
                         - name: init-dind-externals
                           image: {{ $s.runner.image | quote }}
@@ -293,7 +308,9 @@ spec:
                               mountPath: {{ printf "/etc/docker/certs.d/%s" $registry | quote }}
                               readOnly: true
                             {{- end }}
+                      {{- end }}
                       volumes:
+                        {{- if $trusted }}
                         - {name: work, emptyDir: {}}
                         - {name: dind-sock, emptyDir: {}}
                         - {name: dind-externals, emptyDir: {}}
@@ -302,6 +319,12 @@ spec:
                           configMap:
                             name: {{ .name | quote }}
                             items: [{key: ca.crt, path: ca.crt}]
+                        {{- end }}
+                        {{- end }}
+                        {{- if $tools }}
+                        - name: arc-tools
+                          emptyDir:
+                            sizeLimit: {{ index $runnerResources.limits "ephemeral-storage" | quote }}
                         {{- end }}
                       {{- end }}
             {{ end }}
