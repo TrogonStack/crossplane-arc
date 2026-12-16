@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.5.0...crossplane-arc@v0.6.0) (2026-12-16)
+
+
+### Features
+
+* bind individual runner pools to approved GitHub groups ([#21](https://github.com/TrogonStack/crossplane-arc/issues/21)) ([d3fbde6](https://github.com/TrogonStack/crossplane-arc/commit/d3fbde6c7a2a2e6da05261a90af58a904c45c6ce))
+
 ## [0.5.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.4.0...crossplane-arc@v0.5.0) (2026-12-16)
 
 
