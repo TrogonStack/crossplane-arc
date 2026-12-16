@@ -209,6 +209,14 @@ class PoolDefaultsTests(unittest.TestCase):
         )
         self.assertEqual(node_pool["spec"]["limits"], capacity["nodePool"]["limits"])
 
+    def test_installation_rules_escape_reserved_namespace_field(self):
+        # Instance validation skips the API server's CRD admission cost check.
+        version = read("arc-installation/apis/definition.yaml")["spec"]["versions"][0]
+        spec = version["schema"]["openAPIV3Schema"]["properties"]["spec"]
+        for schema in (spec, spec["properties"]["poolDefaults"]):
+            for validation in schema["x-kubernetes-validations"]:
+                self.assertNotRegex(validation["rule"], r"\.namespace\b")
+
     def test_installation_schema(self):
         for case in (
             "valid",

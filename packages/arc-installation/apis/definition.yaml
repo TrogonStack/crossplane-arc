@@ -37,10 +37,10 @@ spec:
                   message: Keep shared defaults while the installation exists.
                 - rule: >-
                     !has(oldSelf.poolDefaults) ||
-                    self.namespaces.exists(n, n.name == self.poolDefaults.namespace && has(n.createHelmProviderConfig) && n.createHelmProviderConfig) ==
-                    oldSelf.namespaces.exists(n, n.name == oldSelf.poolDefaults.namespace && has(n.createHelmProviderConfig) && n.createHelmProviderConfig)
+                    self.namespaces.exists(n, n.name == self.poolDefaults.__namespace__ && has(n.createHelmProviderConfig) && n.createHelmProviderConfig) ==
+                    oldSelf.namespaces.exists(n, n.name == oldSelf.poolDefaults.__namespace__ && has(n.createHelmProviderConfig) && n.createHelmProviderConfig)
                   message: Keep the provider owner stable for existing pool defaults.
-                - rule: "!has(self.poolDefaults) || self.namespaces.exists(n, n.name == self.poolDefaults.namespace && (!has(n.createHelmProviderConfig) || !n.createHelmProviderConfig || self.poolDefaults.providerConfigRef.name == 'in-cluster') && (n.mode != 'Managed' || n.podSecurity == 'privileged' || !self.poolDefaults.imageProfiles.exists(p, has(p.docker))))"
+                - rule: "!has(self.poolDefaults) || self.namespaces.exists(n, n.name == self.poolDefaults.__namespace__ && (!has(n.createHelmProviderConfig) || !n.createHelmProviderConfig || self.poolDefaults.providerConfigRef.name == 'in-cluster') && (n.mode != 'Managed' || n.podSecurity == 'privileged' || !self.poolDefaults.imageProfiles.exists(p, has(p.docker))))"
                   message: Declare the runner namespace, match the managed provider and use privileged admission for Docker.
                 - rule: "!has(self.prometheus) || !has(self.datadog) || self.prometheus.controllerNamespace == self.datadog.controllerNamespace"
                   message: Both scrapers must use the same controller namespace.
@@ -294,7 +294,7 @@ spec:
                   description: Shared settings for independently owned pools in one runner namespace.
                   required: [namespace, providerConfigRef, controllerServiceAccount, github, defaultImageProfile, imageProfiles]
                   x-kubernetes-validations:
-                    - rule: self.namespace == oldSelf.namespace && self.github == oldSelf.github && self.providerConfigRef == oldSelf.providerConfigRef && self.controllerServiceAccount == oldSelf.controllerServiceAccount
+                    - rule: self.__namespace__ == oldSelf.__namespace__ && self.github == oldSelf.github && self.providerConfigRef == oldSelf.providerConfigRef && self.controllerServiceAccount == oldSelf.controllerServiceAccount
                       message: Use a new installation to change pool identity.
                     - rule: self.imageProfiles.exists(p, p.name == self.defaultImageProfile)
                       message: Select a defined image profile.
