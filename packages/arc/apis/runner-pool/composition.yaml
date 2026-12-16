@@ -109,6 +109,7 @@ spec:
                 "small" (dict "requests" (dict "cpu" "500m" "memory" "1Gi" "ephemeral-storage" "1Gi") "limits" (dict "cpu" "2" "memory" "4Gi" "ephemeral-storage" "10Gi"))
                 "medium" (dict "requests" (dict "cpu" "1" "memory" "2Gi" "ephemeral-storage" "2Gi") "limits" (dict "cpu" "4" "memory" "8Gi" "ephemeral-storage" "20Gi"))
                 "large" (dict "requests" (dict "cpu" "2" "memory" "4Gi" "ephemeral-storage" "4Gi") "limits" (dict "cpu" "8" "memory" "16Gi" "ephemeral-storage" "40Gi")) }}
+            {{ $runnerResources := $s.runner.resources | default (get $sizes ($s.runner.size | default "small")) }}
             {{ $uid := $s.runner.uid | default 1001 }}
             {{ $security := dict "runAsNonRoot" true "runAsUser" $uid "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")) "seccompProfile" (dict "type" "RuntimeDefault") }}
             {{ $mirror := $s.docker.mirror | default dict }}
@@ -215,11 +216,19 @@ spec:
                           image: {{ $s.runner.image | quote }}
                           command: [/home/runner/run.sh]
                           securityContext: {{ $security | mustToJson }}
-                          resources: {{ $s.runner.resources | default (get $sizes ($s.runner.size | default "small")) | mustToJson }}
+                          resources: {{ $runnerResources | mustToJson }}
                           {{- if $trusted }}
                           env:
                             - {name: DOCKER_HOST, value: "unix:///var/run/docker.sock"}
                             - {name: RUNNER_WAIT_FOR_DOCKER_IN_SECONDS, value: "120"}
+                            - name: RUNNER_JOB_CPUS
+                              {{- if hasSuffix "m" $runnerResources.limits.cpu }}
+                              {{- /* The Downward API rounds fractional CPU limits up to whole cores. */}}
+                              value: {{ divf (trimSuffix "m" $runnerResources.limits.cpu) 1000 | printf "%.3f" | quote }}
+                              {{- else }}
+                              valueFrom:
+                                resourceFieldRef: {containerName: runner, resource: limits.cpu, divisor: "1"}
+                              {{- end }}
                             {{- with $s.cache.actions.resultsUrl }}
                             - {name: CUSTOM_ACTIONS_RESULTS_URL, value: {{ . | quote }}}
                             {{- end }}

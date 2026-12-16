@@ -14,7 +14,7 @@ BUILDKIT = {"repositoryPrefix": "registry.example.org:5443/project/build-cache"}
 
 
 def runner_env(pod):
-    return {item["name"]: item["value"] for item in pod["containers"][0]["env"]}
+    return {item["name"]: item.get("value") for item in pod["containers"][0]["env"]}
 
 
 class PoolCacheTests(unittest.TestCase):
