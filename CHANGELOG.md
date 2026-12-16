@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.3.1...crossplane-arc@v0.4.0) (2026-12-16)
+
+
+### Features
+
+* expose runner CPU limits to trusted Docker jobs ([#17](https://github.com/TrogonStack/crossplane-arc/issues/17)) ([e9081fb](https://github.com/TrogonStack/crossplane-arc/commit/e9081fb0535a957fd9a885f819110e90e55b8960))
+
 ## [0.3.1](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.3.0...crossplane-arc@v0.3.1) (2026-12-16)
 
 
