@@ -58,14 +58,28 @@ from the repository root before the job. Set `CONTEXT`, `NAMESPACE` and
 
 ```bash
 set -o pipefail
+report="$(mktemp)"
 kubectl --context "${CONTEXT:?}" get pods -n "${NAMESPACE:?}" \
   -l "actions.github.com/scale-set-name=${POOL:?}" -w --output-watch-events -o json |
-  jq --unbuffered -c -f tools/runner-status.jq
+  jq --unbuffered -c -f tools/runner-status.jq | tee "${report:?}"
 ```
 
-Match the job's runner name to `pod`. Compare `uid` across attempts to
-confirm that a cache restore ran on a different pod. Stop the watch with
-Ctrl+C. The report omits messages, logs and environment variables.
+Stop the watch with Ctrl+C after the pods finish. The report omits messages,
+logs and environment variables. Check the saved report offline with Python 3.
+Pass each job's exact GitHub runner name as a separate `--runner`.
+
+```bash
+python3 tools/check_runner_pods.py --namespace "${NAMESPACE:?}" --pool "${POOL:?}" \
+  --runner "${BUILD_RUNNER:?}" --runner "${RESTORE_RUNNER:?}" < "${report:?}"
+```
+
+Exit zero means each selected name matched one distinct pod UID in that
+namespace and scale set. The pod must reach `Succeeded` and every reported
+container must exit with `Completed` and code zero. The check rejects observed
+restarts, failures and OOM kills, including in init containers and sidecars. It ignores
+other runner names and cannot detect events missing from the capture.
+Verify GitHub job success, cache identity and job side effects separately.
+Remove the temporary report when you finish reviewing it.
 
 - If `unschedulable` is true, check worker capacity, selectors and taints.
   The scheduler may still find a node on a later attempt.
