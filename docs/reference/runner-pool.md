@@ -110,6 +110,12 @@ configuration in the original home directories may need a setup step to
 restore them. The pool leaves `PATH` unchanged. Use the resolved tool paths
 in [cache steps](../how-to/runner-cache.md).
 
+Keep child processes isolated by passing only the directory variables their
+tools need. For example, if a child inherits `PATH` but drops `XDG_DATA_HOME`,
+it may still run `node` while mise can no longer find the pinned installation.
+Pass `XDG_DATA_HOME` to the child and run `mise which node` in both the runner
+and the child. Verify that both paths point to the same binary.
+
 ## Karpenter disruption
 
 Set `spec.runner.karpenterDoNotDisrupt: true` for jobs that cannot resume
