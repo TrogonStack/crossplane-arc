@@ -116,6 +116,30 @@ it may still run `node` while mise can no longer find the pinned installation.
 Pass `XDG_DATA_HOME` to the child and run `mise which node` in both the runner
 and the child. Verify that both paths point to the same binary.
 
+## Karpenter capacity type
+
+Set `spec.runner.karpenterCapacityType` to `spot`, `on-demand` or `reserved`
+to require that capacity type for a pool. For example, use this fragment
+for jobs that can tolerate Spot interruptions.
+
+```yaml
+spec:
+  runner:
+    karpenterCapacityType: spot
+```
+
+The runner pod selects `karpenter.sh/capacity-type` alongside any dedicated
+worker label. Both standalone and installation-backed pools keep their
+existing taints and tolerations. Listeners and controllers are unaffected.
+Omit the field to let the NodePool choose among its allowed types.
+
+The [capacity example](../../packages/eks-arc-capacity/examples/capacity.yaml.tmpl)
+allows only `on-demand`. Check that a matching NodePool permits the requested
+type. On AWS, `reserved` requires compatible capacity reservations or
+Capacity Blocks. The selector makes no purchase. A pod stays pending if
+matching capacity is unavailable. To allow fallback, omit the field and
+configure the allowed types on the NodePool.
+
 ## Karpenter disruption
 
 Set `spec.runner.karpenterDoNotDisrupt: true` for jobs that cannot resume

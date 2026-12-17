@@ -193,6 +193,34 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
         values = resolve(request, parent)["spec"]["forProvider"]["values"]
         self.assertNotIn("metadata", values["listenerTemplate"])
 
+    def test_capacity_type_only_constrains_the_runner(self):
+        def render(request):
+            result = validate(request)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            if "installationRef" in request["spec"]:
+                release = resolve(request, platform())
+            else:
+                release = compose(request)
+            objects = {obj["kind"]: obj for obj in chart_objects(release)}
+            return objects["AutoscalingRunnerSet"]["spec"]
+
+        docker = example(docker=True)
+        docker["spec"]["scheduling"]["dedicated"]["key"] = "builders"
+        docker["spec"]["runner"]["karpenterDoNotDisrupt"] = True
+        for request, capacity in (
+            (example(), "spot"),
+            (docker, "on-demand"),
+            (pool(), "reserved"),
+        ):
+            with self.subTest(capacity=capacity):
+                expected = render(request)
+                pod = expected["template"]["spec"]
+                key = "karpenter.sh/capacity-type"
+                self.assertNotIn(key, json.dumps(expected))
+                pod.setdefault("nodeSelector", {})[key] = capacity
+                request["spec"]["runner"]["karpenterCapacityType"] = capacity
+                self.assertEqual(render(request), expected)
+
     def test_karpenter_protection_is_opt_in_and_runner_only(self):
         key = "karpenter.sh/do-not-disrupt"
         for source in (example, pool):
@@ -345,6 +373,7 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
 
     def test_capacity_and_provider_ownership(self):
         parent, request = platform(), pool()
+        request["spec"]["runner"]["karpenterCapacityType"] = "on-demand"
         requests = [parent, request]
         definitions, releases = bootstrap.selected(requests)
         self.assertEqual(list(bootstrap.configs(requests, releases)), [])
