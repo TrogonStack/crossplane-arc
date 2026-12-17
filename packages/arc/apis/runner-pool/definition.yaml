@@ -129,6 +129,10 @@ spec:
                       type: string
                       enum: [ephemeral]
                       description: Place XDG cache and data, Cargo and rustup homes on a runner-only disk volume for the life of the pod.
+                    karpenterCapacityType:
+                      type: string
+                      enum: [spot, on-demand, reserved]
+                      description: Require this Karpenter capacity type for runner pods. Omit to leave the choice to the NodePool.
                     karpenterDoNotDisrupt:
                       type: boolean
                       description: Ask Karpenter to avoid voluntary disruption of runner pods. Disabled by default.

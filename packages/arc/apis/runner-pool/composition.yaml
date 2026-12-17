@@ -225,9 +225,16 @@ spec:
                         supplementalGroups: [123]
                         {{- end }}
                         seccompProfile: {type: RuntimeDefault}
-                      {{- with $s.scheduling.dedicated }}
+                      {{- if or $s.scheduling.dedicated $s.runner.karpenterCapacityType }}
                       nodeSelector:
+                        {{- with $s.runner.karpenterCapacityType }}
+                        karpenter.sh/capacity-type: {{ . | quote }}
+                        {{- end }}
+                        {{- with $s.scheduling.dedicated }}
                         {{ .key | quote }}: {{ .value | quote }}
+                        {{- end }}
+                      {{- end }}
+                      {{- with $s.scheduling.dedicated }}
                       tolerations:
                         - key: {{ .key | quote }}
                           operator: Equal

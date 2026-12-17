@@ -77,8 +77,10 @@ spec:
 
 Use `runner: {profile: restricted}` and omit `github` for a restricted
 pool. A reference inherits the provider, controller, GitHub registration,
-placement, listener CA and monitoring. It cannot override these or inject
-other images. Select independent [runner and Docker budgets](../reference/runner-pool.md#isolation-and-resource-limits)
+dedicated worker label and taint, listener CA and monitoring. It cannot
+override these or inject other images. Each pool can further narrow placement
+to one [Karpenter capacity type](../reference/runner-pool.md#karpenter-capacity-type)
+that the workers support. Select independent [runner and Docker budgets](../reference/runner-pool.md#isolation-and-resource-limits)
 on each pool. Trusted Docker also inherits the optional HTTPS `mirror`
 and [cache settings](runner-cache.md) from `poolDefaults`.
 
