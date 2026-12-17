@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.8.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.7.0...crossplane-arc@v0.8.0) (2026-12-17)
+
+
+### Features
+
+* **installation:** simplify restricted controller pods and CA trust ([#27](https://github.com/TrogonStack/crossplane-arc/issues/27)) ([7ad50b2](https://github.com/TrogonStack/crossplane-arc/commit/7ad50b26112b9ef72c6394b191af4590fca553c8))
+* report pod identity and resource settings in the runner watch ([#31](https://github.com/TrogonStack/crossplane-arc/issues/31)) ([f067da9](https://github.com/TrogonStack/crossplane-arc/commit/f067da9a40f3be237e59b89b3fbdf8a4c889853f))
+* verify dedicated runner group access before registration ([#33](https://github.com/TrogonStack/crossplane-arc/issues/33)) ([d5e97f1](https://github.com/TrogonStack/crossplane-arc/commit/d5e97f1cf6290ca0f4dcd1f33d8f8b3e091de2ff))
+* verify installed ARC revisions against the package lock ([#29](https://github.com/TrogonStack/crossplane-arc/issues/29)) ([2249418](https://github.com/TrogonStack/crossplane-arc/commit/2249418de09c2d29e4170abe879b35e93db221ee))
+
+
+### Bug Fixes
+
+* reject stale ARC package health conditions ([#30](https://github.com/TrogonStack/crossplane-arc/issues/30)) ([51dd810](https://github.com/TrogonStack/crossplane-arc/commit/51dd810f5f9fa5ea50aea9f6c81869b04bfd1d64))
+* wait for current installation health before registering a runner pool ([#32](https://github.com/TrogonStack/crossplane-arc/issues/32)) ([d2df8d3](https://github.com/TrogonStack/crossplane-arc/commit/d2df8d3ab339f79b21bcbaa6ac0a73be3654b662))
+
 ## [0.7.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.6.0...crossplane-arc@v0.7.0) (2026-12-16)
 
 
