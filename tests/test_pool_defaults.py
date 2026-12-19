@@ -173,6 +173,65 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
             resolve(request, parent, [bound])
         self.assertIn("separate pool", ctx.exception.stderr)
 
+    def test_worker_binding_applies_only_to_the_named_pool(self):
+        def placement(release):
+            pod = release["spec"]["forProvider"]["values"]["template"]["spec"]
+            return pod["nodeSelector"], pod["tolerations"]
+
+        parent, request = platform(), pool()
+        defaults = parent["spec"]["poolDefaults"]
+        defaults["runnerGroupBindings"] = [
+            {
+                "name": "linux-tests",
+                "runnerGroup": "trusted-tests",
+                "scheduling": {"dedicated": {"key": "workload", "value": "tests"}},
+            }
+        ]
+        selector, tolerations = placement(resolve(request, parent))
+        self.assertEqual(selector, {"workload": "trusted-ci"})
+        self.assertEqual(tolerations[0]["value"], "trusted-ci")
+        request["metadata"]["name"] = "linux-tests"
+        request["spec"]["github"]["runnerGroup"] = "trusted-tests"
+        bound = resolve(request, parent)
+        selector, tolerations = placement(bound)
+        self.assertEqual(selector, {"workload": "tests"})
+        self.assertEqual(
+            tolerations,
+            [
+                {
+                    "key": "workload",
+                    "operator": "Equal",
+                    "value": "tests",
+                    "effect": "NoSchedule",
+                }
+            ],
+        )
+        objects = {obj["kind"]: obj for obj in chart_objects(bound)}
+        self.assertEqual(
+            objects["AutoscalingRunnerSet"]["spec"]["runnerGroup"], "trusted-tests"
+        )
+
+    def test_bound_workers_cannot_change_for_an_existing_release(self):
+        parent, request = platform(), pool()
+        defaults = parent["spec"]["poolDefaults"]
+        original = resolve(request, parent)
+        binding = {
+            "name": "linux-builds",
+            "runnerGroup": "trusted-builds",
+            "scheduling": {"dedicated": {"key": "workload", "value": "builds"}},
+        }
+        defaults["runnerGroupBindings"] = [binding]
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            resolve(request, parent, [original])
+        self.assertIn("dedicated workers", ctx.exception.stderr)
+        bound = resolve(request, parent)
+        resolve(request, parent, [bound])
+        del binding["scheduling"]
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            resolve(request, parent, [bound])
+        self.assertIn("dedicated workers", ctx.exception.stderr)
+        resolve(request, parent, [original])
+
     def test_restricted_pool_never_inherits_docker(self):
         parent, request = platform(), pool()
         defaults = parent["spec"]["poolDefaults"]
@@ -421,6 +480,28 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
             with self.subTest(name=name, group=group):
                 defaults["runnerGroupBindings"] = [{"name": name, "runnerGroup": group}]
                 self.validate_request(parent, valid)
+        for scheduling, valid in (
+            ({"dedicated": {"key": "workload", "value": "tests"}}, True),
+            ({"dedicated": {"key": "Workload", "value": "tests"}}, False),
+            ({"dedicated": {"key": "workload"}}, False),
+            ({}, False),
+        ):
+            with self.subTest(scheduling=scheduling):
+                defaults["runnerGroupBindings"] = [
+                    {
+                        "name": "linux-tests",
+                        "runnerGroup": "trusted-tests",
+                        "scheduling": scheduling,
+                    }
+                ]
+                self.validate_request(parent, valid)
+        capacity = read("eks-arc-capacity/examples/capacity.yaml.tmpl")["spec"]
+        capacity.pop("workload")
+        defaults["karpenter"] = dict(mode="Managed", **capacity)
+        self.validate_request(parent, False)
+        del defaults["runnerGroupBindings"][0]["scheduling"]
+        self.validate_request(parent, True)
+        del defaults["karpenter"]
         defaults["github"]["url"] += "/repo"
         del defaults["github"]["runnerGroup"]
         del defaults["imageProfiles"][0]["docker"]

@@ -149,6 +149,34 @@ groups, create a new pool, move the workflows, then drain and retire the
 old pool before removing its binding. Use separate installations and
 namespaces for different trust boundaries.
 
+## Give a pool its own workers
+
+A pool that needs a different machine size can run on its own dedicated
+workers while sharing the installation's credentials, images and namespace.
+Create the workers first: label them and taint them `NoSchedule` with the
+same key and value. Then add `scheduling` to the pool's binding.
+
+```yaml
+runnerGroupBindings:
+  - name: linux-large
+    runnerGroup: trusted-large
+    scheduling:
+      dedicated:
+        key: workload
+        value: large-ci
+```
+
+The pool selects workers with that label and tolerates their taint instead
+of using `poolDefaults.scheduling`. Pools without a binding, or with a
+binding that omits `scheduling`, stay on the installation's workers. An
+installation with `poolDefaults.karpenter` only provisions the default
+workers, so it rejects bindings with their own `scheduling`. Create the
+extra workers yourself in that case, or use a separate installation.
+
+A binding cannot move an existing release to other workers. To change
+workers, create a new pool, move the workflows, then drain and retire the
+old pool.
+
 ## Roll out image updates
 
 Add a named entry to `poolDefaults.imageProfiles` with a digest-pinned
