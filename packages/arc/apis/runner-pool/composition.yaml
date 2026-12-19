@@ -61,9 +61,10 @@ spec:
             {{ $bindings := dict }}
             {{ range $defaults.runnerGroupBindings }}
             {{ if hasKey $bindings .name }}{{ fail "Duplicate pool group binding" }}{{ end }}
-            {{ $_ := set $bindings .name .runnerGroup }}
+            {{ $_ := set $bindings .name . }}
             {{ end }}
-            {{ $group := get $bindings $xr.metadata.name | default ($defaults.github.runnerGroup | default "") }}
+            {{ $binding := get $bindings $xr.metadata.name | default dict }}
+            {{ $group := $binding.runnerGroup | default ($defaults.github.runnerGroup | default "") }}
             {{ if and (or $trusted $s.github.runnerGroup) (ne ($s.github.runnerGroup | default "") $group) }}
             {{ fail "The runner group must match the installation" }}
             {{ end }}
@@ -74,6 +75,14 @@ spec:
             {{ if $group }}{{ $_ := set $s.github "runnerGroup" $group }}{{ end }}
             {{ range $field := list "providerConfigRef" "controllerServiceAccount" "scheduling" "listener" }}
             {{ if hasKey $defaults $field }}{{ $_ := set $s $field (get $defaults $field) }}{{ end }}
+            {{ end }}
+            {{ with $binding.scheduling }}{{ $_ := set $s "scheduling" . }}{{ end }}
+            {{ if $release }}
+            {{ $worker := "" }}
+            {{ with $s.scheduling }}{{ $worker = printf "%s=%s" .dedicated.key .dedicated.value }}{{ end }}
+            {{ $placed := "" }}
+            {{ range ($release.spec.forProvider.values.template.spec.tolerations | default list) }}{{ $placed = printf "%s=%s" .key .value }}{{ end }}
+            {{ if ne $placed $worker }}{{ fail "Create a separate pool to change its dedicated workers" }}{{ end }}
             {{ end }}
             {{ $version := $s.runner.imageProfile | default $defaults.defaultImageProfile }}
             {{ $images := dict }}

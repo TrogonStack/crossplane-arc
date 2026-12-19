@@ -304,6 +304,8 @@ spec:
                       message: Docker profiles require a dedicated worker selector and GitHub group.
                     - rule: "!has(self.karpenter) || (has(self.scheduling) && self.scheduling.dedicated.key == 'workload')"
                       message: Managed Karpenter workers use the workload key.
+                    - rule: "!has(self.karpenter) || !has(self.runnerGroupBindings) || !self.runnerGroupBindings.exists(b, has(b.scheduling))"
+                      message: Bind pools to their own workers only when the installation does not manage Karpenter.
                     - rule: has(self.karpenter) == has(oldSelf.karpenter)
                       message: Use a separate installation to change Karpenter ownership.
                     - rule: has(self.scheduling) == has(oldSelf.scheduling) && (!has(self.scheduling) || self.scheduling == oldSelf.scheduling)
@@ -353,7 +355,7 @@ spec:
                           pattern: '^[A-Za-z][A-Za-z0-9_.-]*$'
                     runnerGroupBindings:
                       type: array
-                      description: Override the organization group for each named pool in this namespace.
+                      description: Override the organization group, and optionally the dedicated workers, for each named pool in this namespace.
                       minItems: 1
                       maxItems: 64
                       x-kubernetes-list-type: map
@@ -371,6 +373,20 @@ spec:
                             <<: *name
                             maxLength: 45
                           runnerGroup: *runnerGroup
+                          scheduling: &scheduling
+                            type: object
+                            required: [dedicated]
+                            properties:
+                              dedicated:
+                                type: object
+                                description: Match a worker label and tolerate the corresponding NoSchedule taint.
+                                required: [key, value]
+                                properties:
+                                  key:
+                                    type: string
+                                    maxLength: 63
+                                    pattern: '^[a-z]([-a-z0-9]*[a-z0-9])?$'
+                                  value: *name
                     namespace: *name
                     defaultImageProfile: *name
                     imageProfiles:
@@ -392,20 +408,7 @@ spec:
                             maxLength: 512
                             pattern: '^(?:[a-z0-9.-]+:[0-9]{1,5}/)?[a-z0-9]+(?:[._/-][a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[a-f0-9]{64}$'
                           docker: *image
-                    scheduling:
-                      type: object
-                      required: [dedicated]
-                      properties:
-                        dedicated:
-                          type: object
-                          description: Match a worker label and tolerate the corresponding NoSchedule taint.
-                          required: [key, value]
-                          properties:
-                            key:
-                              type: string
-                              maxLength: 63
-                              pattern: '^[a-z]([-a-z0-9]*[a-z0-9])?$'
-                            value: *name
+                    scheduling: *scheduling
                     mirror:
                       type: object
                       description: HTTPS registry mirror. The optional ConfigMap must contain ca.crt.
