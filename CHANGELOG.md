@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.9.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.8.0...crossplane-arc@v0.9.0) (2026-12-19)
+
+
+### Features
+
+* let a pool group binding choose its own dedicated workers ([#40](https://github.com/TrogonStack/crossplane-arc/issues/40)) ([9c2d75b](https://github.com/TrogonStack/crossplane-arc/commit/9c2d75b6028ac28b11158637d312ad2e794f4cf6))
+* let runner pools require a Karpenter capacity type ([#38](https://github.com/TrogonStack/crossplane-arc/issues/38)) ([4d00415](https://github.com/TrogonStack/crossplane-arc/commit/4d004152b284f2d10fd5006825d1aab457a560ea))
+* verify distinct runner pod completions from captured watch events ([#37](https://github.com/TrogonStack/crossplane-arc/issues/37)) ([c9e6130](https://github.com/TrogonStack/crossplane-arc/commit/c9e61304881a2384b9a73a033ea52e99b414e0a5))
+
 ## [0.8.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.7.0...crossplane-arc@v0.8.0) (2026-12-17)
 
 
