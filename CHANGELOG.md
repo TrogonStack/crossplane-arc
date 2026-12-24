@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.9.0...crossplane-arc@v0.10.0) (2026-12-24)
+
+
+### Features
+
+* let a runner pool's listener tolerate node taints ([#41](https://github.com/TrogonStack/crossplane-arc/issues/41)) ([1dacbaa](https://github.com/TrogonStack/crossplane-arc/commit/1dacbaa59b739f9795fc0660292bd12fe96bfea7))
+
 ## [0.9.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.8.0...crossplane-arc@v0.9.0) (2026-12-19)
 
 
