@@ -34,6 +34,12 @@ class PoolSchemaTests(unittest.TestCase):
             "port": 5443,
             "caConfigMapRef": {"name": "mirror-ca"},
         }
+        org["spec"]["listener"] = {
+            "tolerations": [
+                {"key": "CriticalAddonsOnly", "operator": "Exists"},
+                {"key": "example.org/team", "value": "ci", "effect": "NoExecute"},
+            ]
+        }
         for request in (restricted, trusted, org):
             result = validate(request)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -48,6 +54,20 @@ class PoolSchemaTests(unittest.TestCase):
             (False, "runner.karpenterCapacityType", ""),
             (True, "runner.karpenterCapacityType", ["spot", "on-demand"]),
             (False, "runner.toolStorage", "persistent"),
+            (False, "listener", {}),
+            (False, "listener", {"tolerations": []}),
+            (False, "listener", {"tolerations": [{"operator": "Exists"}]}),
+            (False, "listener", {"tolerations": [{"key": "team"}]}),
+            (
+                False,
+                "listener",
+                {"tolerations": [{"key": "team", "operator": "Exists", "value": "ci"}]},
+            ),
+            (
+                False,
+                "listener",
+                {"tolerations": [{"key": "team", "value": "ci", "effect": "Never"}]},
+            ),
             (True, "runner.toolStorage", {"mountPath": "/data"}),
             (True, "runner.env", [{"name": "CARGO_HOME", "value": "/data"}]),
             (False, "runner.annotations", {"example.org/arbitrary": "true"}),

@@ -198,6 +198,17 @@ For a custom listener trust store, `listener.caConfigMapRef.name` selects a
 ConfigMap with a complete public CA bundle in `ca-certificates.crt` in the
 listener namespace. Do not put keys or credentials in either ConfigMap.
 
+`scheduling.dedicated` places runner pods only. A listener starts on any node
+without a taint. In a cluster where every node has one, name the taint that
+the listener accepts, or it stays `Pending` and the pool takes no job.
+
+```yaml
+listener:
+  tolerations:
+    - key: CriticalAddonsOnly
+      operator: Exists
+```
+
 ## Integration and compatibility
 
 Under `ARCInstallation`, use `kind: ARCRunnerPool` with the same component

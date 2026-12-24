@@ -198,6 +198,9 @@ spec:
                       securityContext:
                         runAsNonRoot: true
                         seccompProfile: {type: RuntimeDefault}
+                      {{- with $s.listener.tolerations }}
+                      tolerations: {{ . | mustToJson }}
+                      {{- end }}
                       containers:
                         - name: listener
                           securityContext:
