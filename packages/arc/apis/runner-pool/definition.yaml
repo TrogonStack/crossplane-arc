@@ -218,8 +218,35 @@ spec:
                             name: *name
                 listener:
                   type: object
-                  required: [caConfigMapRef]
+                  minProperties: 1
                   properties:
+                    tolerations:
+                      type: array
+                      description: Taints that a listener pod accepts, for a cluster where every node carries one.
+                      minItems: 1
+                      maxItems: 8
+                      items:
+                        type: object
+                        required: [key]
+                        x-kubernetes-validations:
+                          - rule: "(has(self.operator) && self.operator == 'Exists') != has(self.value)"
+                            message: Set a value, or the Exists operator without one.
+                        properties:
+                          key:
+                            type: string
+                            minLength: 1
+                            maxLength: 316
+                            pattern: '^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'
+                          operator:
+                            type: string
+                            enum: [Exists, Equal]
+                          value:
+                            type: string
+                            maxLength: 63
+                            pattern: '^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$'
+                          effect:
+                            type: string
+                            enum: [NoSchedule, PreferNoSchedule, NoExecute]
                     caConfigMapRef:
                       type: object
                       description: Public CA bundle in the listener namespace, under ca-certificates.crt.

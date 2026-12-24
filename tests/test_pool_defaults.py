@@ -56,7 +56,10 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
         defaults.update(
             cache={"actions": ACTIONS, "buildkit": BUILDKIT},
             mirror={"host": "mirror.example.org", "caConfigMapRef": {"name": "ca"}},
-            listener={"caConfigMapRef": {"name": "listener-bundle"}},
+            listener={
+                "caConfigMapRef": {"name": "listener-bundle"},
+                "tolerations": [{"key": "CriticalAddonsOnly", "operator": "Exists"}],
+            },
         )
         self.assertEqual(validate(request).returncode, 0)
         _, resources = render_request(PACKAGE, parent)
@@ -96,6 +99,9 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
         listener = scale["listenerTemplate"]
         self.assertEqual(
             listener["spec"]["volumes"][0]["configMap"]["name"], "listener-bundle"
+        )
+        self.assertEqual(
+            listener["spec"]["tolerations"], defaults["listener"]["tolerations"]
         )
         self.assertEqual(
             listener["metadata"]["labels"]["arc.trogonstack.github.io/installation"],

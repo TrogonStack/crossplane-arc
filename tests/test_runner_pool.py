@@ -99,6 +99,25 @@ class RunnerPoolTests(unittest.TestCase):
         self.assertNotIn("DOCKER_HOST", {e["name"] for e in runner.get("env", [])})
         self.assertEqual(runner["resources"]["limits"]["cpu"], "2")
 
+    def test_listener_tolerations_leave_the_runner_pod_alone(self):
+        def specs(request):
+            objects = {obj["kind"]: obj for obj in chart_objects(compose(request))}
+            scale = objects["AutoscalingRunnerSet"]["spec"]
+            return scale["listenerTemplate"]["spec"], scale["template"]["spec"]
+
+        request = example()
+        plain, runner = specs(request)
+        self.assertNotIn("tolerations", plain)
+        tolerations = [
+            {"key": "CriticalAddonsOnly", "operator": "Exists"},
+            {"key": "team", "operator": "Equal", "value": "ci", "effect": "NoSchedule"},
+        ]
+        request["spec"]["listener"] = {"tolerations": tolerations}
+        listener, unchanged = specs(request)
+        self.assertEqual(listener.pop("tolerations"), tolerations)
+        self.assertEqual(listener, plain)
+        self.assertEqual(unchanged, runner)
+
     def test_trusted_docker_uses_only_pod_local_volumes_and_a_tls_mirror(self):
         request = example(docker=True)
         spec = request["spec"]
