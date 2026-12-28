@@ -17,15 +17,19 @@ spec:
 
 ## Redirect Actions results
 
-Choose an approved HTTPS endpoint that can receive the job's results traffic.
-Use its base URL with a trailing slash. The runner image must trust the TLS
-certificate and honor `CUSTOM_ACTIONS_RESULTS_URL`. Check the image's behavior
+Choose an approved endpoint that can receive the job's results traffic. Use its
+base URL with a trailing slash. An endpoint outside the cluster must use HTTPS,
+and the runner image must trust its certificate. The runner image must honor
+`CUSTOM_ACTIONS_RESULTS_URL`. Check the image's behavior
 before enabling redirection. A stock runner can ignore this variable. A runner
 that redirects all results traffic may also send artifacts to the endpoint.
 
-When using [ARCActionsCache](../reference/arc-services.md#arcregistrymirror-and-arcactionscache),
-provide HTTPS in front of its HTTP service. Restrict network access to trusted
-clients and verify authentication and isolation between repositories. Save a
+[ARCActionsCache](../reference/arc-services.md#arcregistrymirror-and-arcactionscache)
+serves HTTP inside the cluster. Use its Service name, such as
+`http://actions-cache.actions-cache.svc:80/`. The job's results token then
+crosses the pod network without TLS. Provide HTTPS in front of the service when
+your cluster needs TLS between pods. Restrict network access to trusted clients
+and verify authentication and isolation between repositories. Save a
 unique key in one job and restore it in a fresh runner from the same repository.
 
 ## Keep BuildKit layers in a registry

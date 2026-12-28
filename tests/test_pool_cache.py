@@ -60,6 +60,30 @@ class PoolCacheTests(unittest.TestCase):
                         BUILDKIT["repositoryPrefix"] + "/other/second",
                     )
 
+    def test_http_is_only_for_a_service_in_the_cluster(self):
+        for url, accepted in [
+            ("http://actions-cache.actions-cache.svc/", True),
+            ("http://actions-cache.actions-cache.svc:80/", True),
+            ("http://actions-cache.actions-cache.svc.cluster.local/", True),
+            ("http://cache.example.org/", False),
+            ("http://actions-cache.svc/", False),
+            ("http://actions-cache.actions-cache.svc.example.org/", False),
+            ("http://actions-cache.actions-cache.svc.cluster.local.example.org/", False),
+            ("http://actions-cache.actions-cache.svc@example.org/", False),
+            ("http://actions-cache.actions-cache/", False),
+        ]:
+            with self.subTest(url=url):
+                request = example(docker=True)
+                request["spec"]["cache"] = {"actions": {"resultsUrl": url}}
+                result = validate(request)
+                self.assertEqual(
+                    result.returncode == 0, accepted, result.stdout + result.stderr
+                )
+                if accepted:
+                    values = compose(request)["spec"]["forProvider"]["values"]
+                    env = runner_env(values["template"]["spec"])
+                    self.assertEqual(env["CUSTOM_ACTIONS_RESULTS_URL"], url)
+
     def test_invalid_cache_settings(self):
         for trusted, cache in [
             (False, {"actions": ACTIONS}),
