@@ -190,6 +190,26 @@ class ServiceTests(unittest.TestCase):
             == "True"
         )
 
+    def test_direct_downloads_are_opt_in(self):
+        def server(request):
+            deployment = render("actions-cache", request)["Deployment"]
+            return deployment["spec"]["template"]["spec"]["containers"][0]
+
+        request = example("actions-cache")
+        expected = server(request)
+        env = {e["name"]: e["value"] for e in expected["env"]}
+        self.assertEqual(env["ENABLE_DIRECT_DOWNLOADS"], "false")
+        self.assertNotIn("EAGER_MERGE", env)
+        request["spec"]["directDownloads"] = False
+        self.assertEqual(server(request), expected)
+        request["spec"]["directDownloads"] = True
+        changed = server(request)
+        env = {e["name"]: e["value"] for e in changed.pop("env")}
+        self.assertEqual(env["ENABLE_DIRECT_DOWNLOADS"], "true")
+        self.assertEqual(env["EAGER_MERGE"], "true")
+        del expected["env"]
+        self.assertEqual(changed, expected)
+
     def test_storage_and_service_wiring(self):
         for name in ["registry-mirror", "actions-cache"]:
             with self.subTest(name=name):
