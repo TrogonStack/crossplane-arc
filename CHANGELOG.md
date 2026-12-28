@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.1](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.10.0...crossplane-arc@v0.10.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* let a runner pool use the Actions cache inside its cluster ([666074e](https://github.com/TrogonStack/crossplane-arc/commit/666074e6a951e3d323b79d74ca1155448b34d2ac))
+* let a runner pool use the Actions cache inside its cluster ([f86fd89](https://github.com/TrogonStack/crossplane-arc/commit/f86fd89d18ac5949c479280789ed52c6ac7e2b12))
+
 ## [0.10.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.9.0...crossplane-arc@v0.10.0) (2026-12-24)
 
 
