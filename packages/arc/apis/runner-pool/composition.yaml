@@ -140,6 +140,7 @@ spec:
             {{ $uid := $s.runner.uid | default 1001 }}
             {{ $security := dict "runAsNonRoot" true "runAsUser" $uid "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")) "seccompProfile" (dict "type" "RuntimeDefault") }}
             {{ $mirror := $s.docker.mirror | default dict }}
+            {{ $scheme := $mirror.scheme | default "HTTPS" | lower }}
             {{ $registry := $mirror.host | default "" }}
             {{ if $mirror.port }}{{ $registry = printf "%s:%d" $registry (int $mirror.port) }}{{ end }}
             {{ $ready := and (eq (getResourceCondition "Ready" $release).Status "True") (eq (getResourceCondition "Synced" $release).Status "True") }}
@@ -316,7 +317,7 @@ spec:
                             - --host=unix:///var/run/docker.sock
                             - --group=$(DOCKER_GROUP_GID)
                             {{- if $registry }}
-                            - {{ printf "--registry-mirror=https://%s" $registry | quote }}
+                            - {{ printf "--registry-mirror=%s://%s" $scheme $registry | quote }}
                             {{- end }}
                           env:
                             - {name: DOCKER_GROUP_GID, value: "123"}
