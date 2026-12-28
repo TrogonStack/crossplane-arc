@@ -1,10 +1,11 @@
-# Reuse caches between trusted Docker jobs
+# Reuse caches between jobs
 
-Start with a [trusted Docker pool](../reference/runner-pool.md). Choose either
-cache or both. Omit `cache` to keep the runner image's normal Actions behavior
-and job-local Docker storage. These settings configure clients only.
-For a pool with `installationRef`, set the same `cache` block under
-`ARCInstallation.spec.poolDefaults` and omit it on the pool.
+Every [pool](../reference/runner-pool.md) accepts the Actions cache. The
+BuildKit cache requires a trusted Docker pool. Omit `cache` to keep the runner
+image's normal Actions behavior and job-local Docker storage. These settings
+configure clients only. To share the settings, put the same `cache` block under
+`ARCInstallation.spec.poolDefaults`. Every pool with an `installationRef` then
+uses it, and a restricted pool ignores the BuildKit entry.
 
 ```yaml
 spec:

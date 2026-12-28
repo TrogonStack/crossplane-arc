@@ -18,6 +18,22 @@ def runner_env(pod):
 
 
 class PoolCacheTests(unittest.TestCase):
+    def test_restricted_pool_only_gains_the_actions_endpoint(self):
+        request = example()
+        expected = compose(request)
+        (runner,) = expected["spec"]["forProvider"]["values"]["template"]["spec"][
+            "containers"
+        ]
+        self.assertNotIn("env", runner)
+        runner["env"] = [
+            {"name": "CUSTOM_ACTIONS_RESULTS_URL", "value": ACTIONS["resultsUrl"]}
+        ]
+        request["spec"]["cache"] = {"actions": ACTIONS}
+        result = validate(request)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # Compare the entire release, so the pod gains no mount or privilege.
+        self.assertEqual(compose(request), expected)
+
     def test_opt_in_only_on_the_runner(self):
         request = example(docker=True)
         request["spec"]["cache"] = {"buildkit": BUILDKIT, "actions": ACTIONS}
@@ -86,8 +102,8 @@ class PoolCacheTests(unittest.TestCase):
 
     def test_invalid_cache_settings(self):
         for trusted, cache in [
-            (False, {"actions": ACTIONS}),
             (False, {"buildkit": BUILDKIT}),
+            (False, {"actions": ACTIONS, "buildkit": BUILDKIT}),
             (True, {}),
             (True, {"buildkit": {}}),
             (True, {"actions": {"resultsUrl": "http://cache.example.org/"}}),

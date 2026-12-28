@@ -95,8 +95,10 @@ spec:
             {{ $_ := set $docker "image" $images.docker }}
             {{ with $defaults.mirror }}{{ $_ := set $docker "mirror" . }}{{ end }}
             {{ $_ := set $s "docker" $docker }}
-            {{ with $defaults.cache }}{{ $_ := set $s "cache" . }}{{ end }}
             {{ end }}
+            {{ $cache := merge dict ($s.cache | default dict) ($defaults.cache | default dict) }}
+            {{ if not $trusted }}{{ $cache = omit $cache "buildkit" }}{{ end }}
+            {{ if $cache }}{{ $_ := set $s "cache" $cache }}{{ end }}
             {{ range list $platform.datadog $platform.opentelemetry $platform.prometheus }}
             {{ if and . .controllerNamespace (ne .controllerNamespace $defaults.controllerServiceAccount.namespace) }}
             {{ fail "Listener and monitoring namespaces must match" }}
@@ -129,8 +131,8 @@ spec:
             {{ if or (hasKey $s "values") (hasKey $s "patchesFrom") (hasKey $s "template") }}
             {{ fail "Runner pools do not accept chart overrides, templates or patches" }}
             {{ end }}
-            {{ if and (hasKey $s "cache") (not $trusted) }}
-            {{ fail "Only trusted-dind pools accept cache settings" }}
+            {{ if and $s.cache.buildkit (not $trusted) }}
+            {{ fail "Only trusted-dind pools accept a BuildKit cache" }}
             {{ end }}
             {{ $sizes := dict
                 "small" (dict "requests" (dict "cpu" "500m" "memory" "1Gi" "ephemeral-storage" "1Gi") "limits" (dict "cpu" "2" "memory" "4Gi" "ephemeral-storage" "10Gi"))
@@ -260,7 +262,7 @@ spec:
                           command: [/home/runner/run.sh]
                           securityContext: {{ $security | mustToJson }}
                           resources: {{ $runnerResources | mustToJson }}
-                          {{- if or $trusted $tools }}
+                          {{- if or $trusted $tools $s.cache.actions }}
                           env:
                             {{- if $trusted }}
                             - {name: DOCKER_HOST, value: "unix:///var/run/docker.sock"}
@@ -273,6 +275,7 @@ spec:
                               valueFrom:
                                 resourceFieldRef: {containerName: runner, resource: limits.cpu, divisor: "1"}
                               {{- end }}
+                            {{- end }}
                             {{- with $s.cache.actions.resultsUrl }}
                             - {name: CUSTOM_ACTIONS_RESULTS_URL, value: {{ . | quote }}}
                             {{- end }}
@@ -280,13 +283,14 @@ spec:
                             - name: ARC_BUILDKIT_CACHE_REPOSITORY
                               value: {{ printf "%s/%s/%s" . $xr.metadata.namespace $xr.metadata.name | quote }}
                             {{- end }}
-                            {{- end }}
                             {{- if $tools }}
                             - {name: XDG_CACHE_HOME, value: /home/runner/arc-tools/cache}
                             - {name: XDG_DATA_HOME, value: /home/runner/arc-tools/share}
                             - {name: CARGO_HOME, value: /home/runner/arc-tools/cargo}
                             - {name: RUSTUP_HOME, value: /home/runner/arc-tools/rustup}
                             {{- end }}
+                          {{- end }}
+                          {{- if or $trusted $tools }}
                           volumeMounts:
                             {{- if $trusted }}
                             - {name: work, mountPath: /home/runner/_work}

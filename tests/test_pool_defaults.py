@@ -241,7 +241,7 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
     def test_restricted_pool_never_inherits_docker(self):
         parent, request = platform(), pool()
         defaults = parent["spec"]["poolDefaults"]
-        defaults["cache"] = {"actions": ACTIONS}
+        defaults["cache"] = {"actions": ACTIONS, "buildkit": BUILDKIT}
         image = "registry.example.org/runner@sha256:" + "b" * 64
         defaults["imageProfiles"].append({"name": "linux-v2", "runner": image})
         request["spec"]["runner"] = {"imageProfile": "linux-v2"}
@@ -251,8 +251,9 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
         pod = values["template"]["spec"]
         self.assertEqual(pod["containers"][0]["image"], image)
         self.assertNotIn("initContainers", pod)
-        self.assertNotIn("CUSTOM_ACTIONS_RESULTS_URL", json.dumps(pod))
-        self.assertNotIn("RUNNER_JOB_CPUS", json.dumps(pod))
+        self.assertEqual(
+            runner_env(pod), {"CUSTOM_ACTIONS_RESULTS_URL": ACTIONS["resultsUrl"]}
+        )
         self.assertNotIn("annotations", values["listenerTemplate"]["metadata"])
         parent["spec"]["opentelemetry"] = {"mode": "Disabled"}
         values = resolve(request, parent)["spec"]["forProvider"]["values"]
