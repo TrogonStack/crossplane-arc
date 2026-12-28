@@ -428,7 +428,6 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
         for field in (
             "providerConfigRef",
             "controllerServiceAccount",
-            "scheduling",
             "github",
             "runner",
             "docker",
@@ -436,6 +435,84 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
             request = pool()
             request["spec"][field] = explicit[field]
             self.assertNotEqual(validate(request).returncode, 0, field)
+
+    def test_pool_settings_replace_the_shared_ones(self):
+        def settings(request):
+            result = validate(request)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            values = resolve(request, parent)["spec"]["forProvider"]["values"]
+            pod = values["template"]["spec"]
+            daemon = pod["initContainers"][1]
+            env = runner_env(pod)
+            return {
+                "mirror": [a for a in daemon["args"] if "mirror" in a],
+                "ca": [v["name"] for v in pod["volumes"] if "configMap" in v],
+                "actions": env["CUSTOM_ACTIONS_RESULTS_URL"],
+                "buildkit": env["ARC_BUILDKIT_CACHE_REPOSITORY"],
+                "workers": (pod["nodeSelector"], pod["tolerations"][0]["value"]),
+            }
+
+        parent = platform()
+        parent["spec"]["poolDefaults"].update(
+            cache={"actions": ACTIONS, "buildkit": BUILDKIT},
+            mirror={
+                "host": "mirror.example.org",
+                "port": 5443,
+                "caConfigMapRef": {"name": "ca"},
+            },
+        )
+        shared = settings(pool())
+        host = "registry-mirror.registry-mirror.svc"
+        service = "http://actions-cache.actions-cache.svc/"
+        canary = {"dedicated": {"key": "workload", "value": "canary"}}
+        for change, expected in (
+            # The shared port and CA belong to the shared mirror.
+            (
+                {"docker": {"mirror": {"host": host, "scheme": "HTTP"}}},
+                {"mirror": [f"--registry-mirror=http://{host}"], "ca": []},
+            ),
+            # One cache can change while the other stays shared.
+            (
+                {"cache": {"actions": {"resultsUrl": service}}},
+                {"actions": service},
+            ),
+            (
+                {"scheduling": canary},
+                {"workers": ({"workload": "canary"}, "canary")},
+            ),
+        ):
+            with self.subTest(change=change):
+                request = pool()
+                request["spec"].update(change)
+                self.assertEqual(settings(request), {**shared, **expected})
+        self.assertEqual(settings(pool()), shared)
+
+    def test_pool_workers_win_over_a_binding_and_stay_fixed(self):
+        parent, request = platform(), pool()
+        defaults = parent["spec"]["poolDefaults"]
+        defaults["runnerGroupBindings"] = [
+            {
+                "name": "linux-builds",
+                "runnerGroup": "trusted-builds",
+                "scheduling": {"dedicated": {"key": "workload", "value": "bound"}},
+            }
+        ]
+        bound = resolve(request, parent)
+        request["spec"]["scheduling"] = {
+            "dedicated": {"key": "workload", "value": "canary"}
+        }
+        own = resolve(request, parent)
+        pod = own["spec"]["forProvider"]["values"]["template"]["spec"]
+        self.assertEqual(pod["nodeSelector"], {"workload": "canary"})
+        resolve(request, parent, [own])
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            resolve(request, parent, [bound])
+        self.assertIn("dedicated workers", ctx.exception.stderr)
+        del defaults["runnerGroupBindings"]
+        defaults["karpenter"] = {"mode": "Managed"}
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            resolve(request, parent)
+        self.assertIn("does not manage Karpenter", ctx.exception.stderr)
 
     def test_capacity_and_provider_ownership(self):
         parent, request = platform(), pool()

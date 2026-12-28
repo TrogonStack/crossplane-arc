@@ -31,9 +31,9 @@ spec:
                 - rule: >-
                     has(self.installationRef)
                     ? (!has(self.providerConfigRef) && !has(self.controllerServiceAccount) && !has(self.runner.image)
-                      && !has(self.monitoring) && !has(self.listener) && !has(self.scheduling) && !has(self.cache)
+                      && !has(self.monitoring) && !has(self.listener)
                       && (!has(self.github) || (has(self.github.runnerGroup) && !has(self.github.url) && !has(self.github.secretRef)))
-                      && (!has(self.docker) || (!has(self.docker.image) && !has(self.docker.mirror))))
+                      && (!has(self.docker) || !has(self.docker.image)))
                     : (has(self.providerConfigRef) && has(self.controllerServiceAccount) && has(self.github)
                       && has(self.github.url) && has(self.github.secretRef) && has(self.runner.image)
                       && !has(self.runner.imageProfile) && (!has(self.docker) || has(self.docker.image)))

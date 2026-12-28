@@ -73,10 +73,13 @@ spec:
             {{ end }}
             {{ $_ := set $s "github" (deepCopy $defaults.github) }}
             {{ if $group }}{{ $_ := set $s.github "runnerGroup" $group }}{{ end }}
-            {{ range $field := list "providerConfigRef" "controllerServiceAccount" "scheduling" "listener" }}
+            {{ range $field := list "providerConfigRef" "controllerServiceAccount" "listener" }}
             {{ if hasKey $defaults $field }}{{ $_ := set $s $field (get $defaults $field) }}{{ end }}
             {{ end }}
-            {{ with $binding.scheduling }}{{ $_ := set $s "scheduling" . }}{{ end }}
+            {{ if and $s.scheduling $defaults.karpenter }}
+            {{ fail "Choose workers on the pool only when the installation does not manage Karpenter" }}
+            {{ end }}
+            {{ with coalesce $s.scheduling $binding.scheduling $defaults.scheduling }}{{ $_ := set $s "scheduling" . }}{{ end }}
             {{ if $release }}
             {{ $worker := "" }}
             {{ with $s.scheduling }}{{ $worker = printf "%s=%s" .dedicated.key .dedicated.value }}{{ end }}
@@ -93,7 +96,7 @@ spec:
             {{ if not $images.docker }}{{ fail "This image profile does not permit Docker" }}{{ end }}
             {{ $docker := $s.docker | default dict }}
             {{ $_ := set $docker "image" $images.docker }}
-            {{ with $defaults.mirror }}{{ $_ := set $docker "mirror" . }}{{ end }}
+            {{ with coalesce $docker.mirror $defaults.mirror }}{{ $_ := set $docker "mirror" . }}{{ end }}
             {{ $_ := set $s "docker" $docker }}
             {{ end }}
             {{ $cache := merge dict ($s.cache | default dict) ($defaults.cache | default dict) }}
