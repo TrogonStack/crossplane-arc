@@ -84,5 +84,6 @@ By default the server passes every download through its one pod. Set `spec.direc
 
 - The runners must reach the bucket's S3 endpoint. A runner that cannot reach it gets no cached files. On AWS, use an S3 gateway endpoint to keep this traffic off a NAT gateway.
 - Each URL reads one object and expires after 10 minutes. Anyone who has the URL can use it in that time, so keep it out of public job logs.
+- No build may use BuildKit's `type=gha` cache. When a download drops, BuildKit resumes it with a header that S3 ignores, and the build fails on a corrupted layer. The server itself honors the header, so these builds work with direct downloads off.
 
 The runner image must support redirecting the Actions results endpoint. For an image that honors `CUSTOM_ACTIONS_RESULTS_URL`, set it to `http://actions-cache.actions-cache.svc:80/` for the example. Verify a save and restore across separate runner pods. A healthy HTTP probe alone cannot establish bucket access or runner compatibility.
