@@ -7,7 +7,7 @@
 - [Bootstrap ARC from source on an existing cluster](how-to/bootstrap.md)
 - [Deploy runner pools with Crossplane](how-to/deploy-with-crossplane.md)
 - [Share settings between runner pools](how-to/share-pool-settings.md)
-- [Reuse caches between trusted Docker jobs](how-to/runner-cache.md)
+- [Reuse caches between jobs](how-to/runner-cache.md)
 - [Install ARC with Helm and verify a runner](how-to/install-arc.md)
 - [Move jobs from an existing ARC scale set](how-to/migrate-arc.md)
 - [Build and render the EKS Configuration](how-to/build-and-render-eks-arc.md)

@@ -71,7 +71,7 @@ Before handing off an existing service, stop the old writer and ensure its recon
 
 ### Service connections
 
-`spec.port` selects the Service port. Use the matching address in runner configuration. For the mirror example, append these entries to `spec.docker.args` in the [Docker runner example](../../packages/arc/examples/runner-docker.yaml.tmpl).
+`spec.port` selects the Service port. Use the matching address in runner configuration. An `ARCRunnerPool` takes the mirror address in [`docker.mirror`](runner-pool.md#docker-and-registry-trust) with `scheme: HTTP`. For an `ARCRunnerScaleSet`, append these entries to `spec.docker.args` in the [Docker runner example](../../packages/arc/examples/runner-docker.yaml.tmpl).
 
 ```yaml
 - --registry-mirror=http://registry-mirror.registry-mirror.svc:5000

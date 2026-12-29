@@ -411,9 +411,18 @@ spec:
                     scheduling: *scheduling
                     mirror:
                       type: object
-                      description: HTTPS registry mirror. The optional ConfigMap must contain ca.crt.
+                      description: Docker Hub mirror. The optional ConfigMap must contain ca.crt.
                       required: [host]
+                      x-kubernetes-validations:
+                        - rule: "!has(self.scheme) || self.scheme != 'HTTP' || self.host.matches('^[^.]+[.][^.]+[.]svc([.]cluster[.]local)?$')"
+                          message: Use HTTP only for a Service in this cluster.
+                        - rule: "!has(self.scheme) || self.scheme != 'HTTP' || !has(self.caConfigMapRef)"
+                          message: Supply a CA only for an HTTPS mirror.
                       properties:
+                        scheme:
+                          type: string
+                          enum: [HTTPS, HTTP]
+                          description: Defaults to HTTPS. HTTP is only for a Service in this cluster.
                         host:
                           type: string
                           maxLength: 253

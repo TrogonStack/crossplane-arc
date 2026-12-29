@@ -31,9 +31,9 @@ spec:
                 - rule: >-
                     has(self.installationRef)
                     ? (!has(self.providerConfigRef) && !has(self.controllerServiceAccount) && !has(self.runner.image)
-                      && !has(self.monitoring) && !has(self.listener) && !has(self.scheduling) && !has(self.cache)
+                      && !has(self.monitoring) && !has(self.listener)
                       && (!has(self.github) || (has(self.github.runnerGroup) && !has(self.github.url) && !has(self.github.secretRef)))
-                      && (!has(self.docker) || (!has(self.docker.image) && !has(self.docker.mirror))))
+                      && (!has(self.docker) || !has(self.docker.image)))
                     : (has(self.providerConfigRef) && has(self.controllerServiceAccount) && has(self.github)
                       && has(self.github.url) && has(self.github.secretRef) && has(self.runner.image)
                       && !has(self.runner.imageProfile) && (!has(self.docker) || has(self.docker.image)))
@@ -44,8 +44,8 @@ spec:
                   message: Trusted Docker requires a dedicated GitHub runner group and dedicated workers.
                 - rule: self.runner.profile == oldSelf.runner.profile
                   message: Create a separate pool to change the trust profile.
-                - rule: "!has(self.cache) || self.runner.profile == 'trusted-dind'"
-                  message: Only trusted-dind pools accept cache settings.
+                - rule: "!has(self.cache) || !has(self.cache.buildkit) || self.runner.profile == 'trusted-dind'"
+                  message: Only trusted-dind pools accept a BuildKit cache.
                 - rule: >-
                     has(self.installationRef) == has(oldSelf.installationRef)
                     && has(self.github) == has(oldSelf.github) && (!has(self.github) || self.github == oldSelf.github)
@@ -200,9 +200,18 @@ spec:
                     resources: *resources
                     mirror:
                       type: object
-                      description: HTTPS registry mirror. The optional ConfigMap must contain ca.crt.
+                      description: Docker Hub mirror. The optional ConfigMap must contain ca.crt.
                       required: [host]
+                      x-kubernetes-validations:
+                        - rule: "!has(self.scheme) || self.scheme != 'HTTP' || self.host.matches('^[^.]+[.][^.]+[.]svc([.]cluster[.]local)?$')"
+                          message: Use HTTP only for a Service in this cluster.
+                        - rule: "!has(self.scheme) || self.scheme != 'HTTP' || !has(self.caConfigMapRef)"
+                          message: Supply a CA only for an HTTPS mirror.
                       properties:
+                        scheme:
+                          type: string
+                          enum: [HTTPS, HTTP]
+                          description: Defaults to HTTPS. HTTP is only for a Service in this cluster.
                         host:
                           type: string
                           maxLength: 253

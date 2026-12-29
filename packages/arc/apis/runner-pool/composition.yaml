@@ -73,10 +73,13 @@ spec:
             {{ end }}
             {{ $_ := set $s "github" (deepCopy $defaults.github) }}
             {{ if $group }}{{ $_ := set $s.github "runnerGroup" $group }}{{ end }}
-            {{ range $field := list "providerConfigRef" "controllerServiceAccount" "scheduling" "listener" }}
+            {{ range $field := list "providerConfigRef" "controllerServiceAccount" "listener" }}
             {{ if hasKey $defaults $field }}{{ $_ := set $s $field (get $defaults $field) }}{{ end }}
             {{ end }}
-            {{ with $binding.scheduling }}{{ $_ := set $s "scheduling" . }}{{ end }}
+            {{ if and $s.scheduling $defaults.karpenter }}
+            {{ fail "Choose workers on the pool only when the installation does not manage Karpenter" }}
+            {{ end }}
+            {{ with coalesce $s.scheduling $binding.scheduling $defaults.scheduling }}{{ $_ := set $s "scheduling" . }}{{ end }}
             {{ if $release }}
             {{ $worker := "" }}
             {{ with $s.scheduling }}{{ $worker = printf "%s=%s" .dedicated.key .dedicated.value }}{{ end }}
@@ -93,10 +96,12 @@ spec:
             {{ if not $images.docker }}{{ fail "This image profile does not permit Docker" }}{{ end }}
             {{ $docker := $s.docker | default dict }}
             {{ $_ := set $docker "image" $images.docker }}
-            {{ with $defaults.mirror }}{{ $_ := set $docker "mirror" . }}{{ end }}
+            {{ with coalesce $docker.mirror $defaults.mirror }}{{ $_ := set $docker "mirror" . }}{{ end }}
             {{ $_ := set $s "docker" $docker }}
-            {{ with $defaults.cache }}{{ $_ := set $s "cache" . }}{{ end }}
             {{ end }}
+            {{ $cache := merge dict ($s.cache | default dict) ($defaults.cache | default dict) }}
+            {{ if not $trusted }}{{ $cache = omit $cache "buildkit" }}{{ end }}
+            {{ if $cache }}{{ $_ := set $s "cache" $cache }}{{ end }}
             {{ range list $platform.datadog $platform.opentelemetry $platform.prometheus }}
             {{ if and . .controllerNamespace (ne .controllerNamespace $defaults.controllerServiceAccount.namespace) }}
             {{ fail "Listener and monitoring namespaces must match" }}
@@ -129,8 +134,8 @@ spec:
             {{ if or (hasKey $s "values") (hasKey $s "patchesFrom") (hasKey $s "template") }}
             {{ fail "Runner pools do not accept chart overrides, templates or patches" }}
             {{ end }}
-            {{ if and (hasKey $s "cache") (not $trusted) }}
-            {{ fail "Only trusted-dind pools accept cache settings" }}
+            {{ if and $s.cache.buildkit (not $trusted) }}
+            {{ fail "Only trusted-dind pools accept a BuildKit cache" }}
             {{ end }}
             {{ $sizes := dict
                 "small" (dict "requests" (dict "cpu" "500m" "memory" "1Gi" "ephemeral-storage" "1Gi") "limits" (dict "cpu" "2" "memory" "4Gi" "ephemeral-storage" "10Gi"))
@@ -140,6 +145,7 @@ spec:
             {{ $uid := $s.runner.uid | default 1001 }}
             {{ $security := dict "runAsNonRoot" true "runAsUser" $uid "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")) "seccompProfile" (dict "type" "RuntimeDefault") }}
             {{ $mirror := $s.docker.mirror | default dict }}
+            {{ $scheme := $mirror.scheme | default "HTTPS" | lower }}
             {{ $registry := $mirror.host | default "" }}
             {{ if $mirror.port }}{{ $registry = printf "%s:%d" $registry (int $mirror.port) }}{{ end }}
             {{ $ready := and (eq (getResourceCondition "Ready" $release).Status "True") (eq (getResourceCondition "Synced" $release).Status "True") }}
@@ -259,7 +265,7 @@ spec:
                           command: [/home/runner/run.sh]
                           securityContext: {{ $security | mustToJson }}
                           resources: {{ $runnerResources | mustToJson }}
-                          {{- if or $trusted $tools }}
+                          {{- if or $trusted $tools $s.cache.actions }}
                           env:
                             {{- if $trusted }}
                             - {name: DOCKER_HOST, value: "unix:///var/run/docker.sock"}
@@ -272,6 +278,7 @@ spec:
                               valueFrom:
                                 resourceFieldRef: {containerName: runner, resource: limits.cpu, divisor: "1"}
                               {{- end }}
+                            {{- end }}
                             {{- with $s.cache.actions.resultsUrl }}
                             - {name: CUSTOM_ACTIONS_RESULTS_URL, value: {{ . | quote }}}
                             {{- end }}
@@ -279,13 +286,14 @@ spec:
                             - name: ARC_BUILDKIT_CACHE_REPOSITORY
                               value: {{ printf "%s/%s/%s" . $xr.metadata.namespace $xr.metadata.name | quote }}
                             {{- end }}
-                            {{- end }}
                             {{- if $tools }}
                             - {name: XDG_CACHE_HOME, value: /home/runner/arc-tools/cache}
                             - {name: XDG_DATA_HOME, value: /home/runner/arc-tools/share}
                             - {name: CARGO_HOME, value: /home/runner/arc-tools/cargo}
                             - {name: RUSTUP_HOME, value: /home/runner/arc-tools/rustup}
                             {{- end }}
+                          {{- end }}
+                          {{- if or $trusted $tools }}
                           volumeMounts:
                             {{- if $trusted }}
                             - {name: work, mountPath: /home/runner/_work}
@@ -316,7 +324,7 @@ spec:
                             - --host=unix:///var/run/docker.sock
                             - --group=$(DOCKER_GROUP_GID)
                             {{- if $registry }}
-                            - {{ printf "--registry-mirror=https://%s" $registry | quote }}
+                            - {{ printf "--registry-mirror=%s://%s" $scheme $registry | quote }}
                             {{- end }}
                           env:
                             - {name: DOCKER_GROUP_GID, value: "123"}

@@ -181,10 +181,14 @@ Where a runtime requires dynamic cgroup placement, supply an approved daemon
 image that handles it in its entrypoint. The API accepts no command or flag
 overrides.
 
-Omit `docker.mirror` for direct pulls. The mirror uses HTTPS. Omit the port
-for standard HTTPS and the CA reference for a publicly trusted certificate.
-For a private CA, mount only the public `ca.crt` key from a ConfigMap in
-the runner namespace. The example assumes an existing TLS endpoint.
+Without a mirror, Docker pulls directly. A pool with an `installationRef` that
+omits `docker.mirror` uses the mirror in `poolDefaults`, if there is one. The
+pool can replace that mirror but cannot turn it off.
+
+The mirror uses HTTPS by default. Omit the port for the scheme's standard port
+and the CA reference for a publicly trusted certificate. For a private CA, mount
+only the public `ca.crt` key from a ConfigMap in the runner namespace. The
+example assumes an existing TLS endpoint.
 
 ```yaml
 mirror:
@@ -193,6 +197,23 @@ mirror:
   caConfigMapRef:
     name: mirror-ca
 ```
+
+Set `scheme: HTTP` for a Service in the same cluster, such as
+[ARCRegistryMirror](arc-services.md#arcregistrymirror-and-arcactionscache).
+Its host must be `<service>.<namespace>.svc`, with or without
+`.cluster.local`. Image layers then cross the pod network without TLS. Docker
+verifies the digest of each layer, but a tag has no digest to check, so
+restrict who can answer on that Service. Use HTTPS for any other host.
+
+```yaml
+mirror:
+  scheme: HTTP
+  host: registry-mirror.registry-mirror.svc
+  port: 5000
+```
+
+Docker pulls from Docker Hub when the mirror does not answer. A job then
+passes without the mirror, so check the mirror's logs for its requests.
 
 For a custom listener trust store, `listener.caConfigMapRef.name` selects a
 ConfigMap with a complete public CA bundle in `ca-certificates.crt` in the
