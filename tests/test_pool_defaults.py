@@ -111,11 +111,17 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
         check = json.loads(annotations["ad.datadoghq.com/listener.checks"])
         main, *workers = check["openmetrics"]["instances"]
         self.assertIn({"gha_max_runners": "runners.max"}, main["metrics"])
+        self.assertIn(
+            {"gha_job_startup_duration_seconds": "jobs.startup_duration"},
+            main["metrics"],
+        )
+        self.assertIn("name:linux-builds", main["tags"])
         self.assertEqual(
             {w["tags"][-1] for w in workers},
             {"cicd.worker.state:busy", "cicd.worker.state:available"},
         )
         standalone = example()
+        standalone["metadata"]["name"] = "linux-builds"
         standalone["spec"]["monitoring"] = {"installation": "builds", "datadog": True}
         settings = compose(standalone)["spec"]["forProvider"]["values"]
         self.assertEqual(

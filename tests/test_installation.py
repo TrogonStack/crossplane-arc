@@ -91,6 +91,12 @@ class InstallationTests(unittest.TestCase):
         custom, *workers = checks["openmetrics"]["instances"]
         self.assertEqual(custom["namespace"], "arc")
         self.assertIn("arc_installation:ci", custom["tags"])
+        startup = {"gha_job_startup_duration_seconds": "jobs.startup_duration"}
+        if legacy:
+            self.assertNotIn(startup, custom["metrics"])
+        else:
+            self.assertIn(startup, custom["metrics"])
+            self.assertTrue(any(t.startswith("name:") for t in custom["tags"]))
         states = {}
         for instance in workers:
             self.assertEqual(instance["namespace"], "cicd")

@@ -30,6 +30,12 @@ GAUGES = {
     "unrelated": 42,
 }
 
+POOL_NAME = {"arc.scale_set.name": "linux"}
+
+
+def attributes(point):
+    return {a["key"]: a["value"]["stringValue"] for a in point["attributes"]}
+
 
 class MetricsHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -42,8 +48,21 @@ class MetricsHandler(BaseHTTPRequestHandler):
             f"# TYPE {name} gauge\n{name}{labels} {value}\n"
             for name, value in GAUGES.items()
         )
+        # ARC puts the job name on job metrics, but not the pool name.
         for name in ("gha_started_jobs_total", "gha_completed_jobs_total"):
-            metrics += f"# TYPE {name} counter\n{name}{labels} {self.server.scrapes}\n"
+            metrics += (
+                f"# TYPE {name} counter\n"
+                f'{name}{{job_name="test"}} {self.server.scrapes}\n'
+            )
+        startup = "gha_job_startup_duration_seconds"
+        metrics += f"# TYPE {startup} histogram\n"
+        for job, count, total in (("lint", 3, 60), ("test", 4, 70)):
+            metrics += (
+                f'{startup}_bucket{{job_name="{job}",le="30"}} {count}\n'
+                f'{startup}_bucket{{job_name="{job}",le="+Inf"}} {count}\n'
+                f'{startup}_sum{{job_name="{job}"}} {total}\n'
+                f'{startup}_count{{job_name="{job}"}} {count}\n'
+            )
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; version=0.0.4")
         self.end_headers()
@@ -52,6 +71,8 @@ class MetricsHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         for resource in payload["resourceMetrics"]:
+            keys = {a["key"] for a in resource["resource"].get("attributes", [])}
+            assert "arc.scale_set.name" not in keys
             for scope in resource["scopeMetrics"]:
                 self.server.metrics.extend(scope["metrics"])
         self.send_response(200)
@@ -146,9 +167,7 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(total["aggregationTemporality"], 2)
             self.assertFalse(total.get("isMonotonic", False))
             for point in total["dataPoints"]:
-                attrs = {
-                    a["key"]: a["value"]["stringValue"] for a in point["attributes"]
-                }
+                attrs = attributes(point)
                 self.assertEqual(attrs["arc.scale_set.name"], "linux")
                 self.assertEqual(attrs["k8s.namespace.name"], "ci-runners")
                 self.assertEqual(attrs["arc.installation.name"], "ci")
@@ -169,8 +188,23 @@ class CollectorTests(unittest.TestCase):
             "arc.controller.listener.running": "{listener}",
         }
         counters = ("arc.job.starts", "arc.job.completions")
+        startup = by_name["arc.job.startup.duration"]
+        self.assertEqual(startup["unit"], "s")
+        # One series per pool, whatever the number of job names.
+        (point,) = startup["histogram"]["dataPoints"]
+        self.assertEqual((int(point["count"]), point["sum"]), (7, 130))
         self.assertEqual(
-            set(by_name), {"cicd.worker.count", "arc.runner.limit", *counts, *counters}
+            attributes(point), {"arc.installation.name": "ci", **POOL_NAME}
+        )
+        self.assertEqual(
+            set(by_name),
+            {
+                "cicd.worker.count",
+                "arc.runner.limit",
+                startup["name"],
+                *counts,
+                *counters,
+            },
         )
         for name, unit in counts.items():
             self.assertEqual(by_name[name]["unit"], unit)
@@ -178,3 +212,8 @@ class CollectorTests(unittest.TestCase):
         for name in counters:
             self.assertEqual(by_name[name]["unit"], "{job}")
             self.assertTrue(by_name[name]["sum"]["isMonotonic"])
+            (point,) = by_name[name]["sum"]["dataPoints"]
+            self.assertEqual(
+                attributes(point),
+                {"arc.installation.name": "ci", "arc.job.name": "test", **POOL_NAME},
+            )

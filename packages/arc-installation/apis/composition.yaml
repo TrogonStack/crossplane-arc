@@ -626,7 +626,7 @@ spec:
                       metric_relabel_configs:
                         - source_labels: [__name__]
                           action: keep
-                          regex: gha_((idle|busy|registered|desired|max)_runners|(assigned|running)_jobs|(started|completed)_jobs_total|controller_((pending|running|failed|outdated)_ephemeral_runners|running_listeners))
+                          regex: gha_((idle|busy|registered|desired|max)_runners|(assigned|running)_jobs|(started|completed)_jobs_total|job_startup_duration_seconds_(bucket|sum|count)|controller_((pending|running|failed|outdated)_ephemeral_runners|running_listeners))
                         - source_labels: [__name__]
                           regex: gha_idle_runners
                           target_label: worker_state
@@ -645,8 +645,13 @@ spec:
               transform/arc:
                 error_mode: propagate
                 metric_statements:
+                  # ARC puts no pool name on job metrics. One scrape is one pool, so take it from a gauge.
                   - context: datapoint
                     statements:
+                      - set(resource.attributes["arc.scale_set.name"], datapoint.attributes["name"]) where metric.name == "gha_max_runners"
+                  - context: datapoint
+                    statements:
+                      - set(datapoint.attributes["name"], resource.attributes["arc.scale_set.name"]) where datapoint.attributes["name"] == nil and resource.attributes["arc.scale_set.name"] != nil
                       - set(datapoint.attributes["cicd.worker.state"], datapoint.attributes["worker_state"]) where datapoint.attributes["worker_state"] != nil
                       - set(datapoint.attributes["arc.installation.name"], datapoint.attributes["arc_installation"])
                       - set(datapoint.attributes["arc.scale_set.name"], datapoint.attributes["name"]) where datapoint.attributes["name"] != nil
@@ -674,11 +679,17 @@ spec:
                       - set(metric.name, "arc.job.running") where metric.name == "gha_running_jobs"
                       - set(metric.name, "arc.job.starts") where metric.name == "gha_started_jobs"
                       - set(metric.name, "arc.job.completions") where metric.name == "gha_completed_jobs"
+                      - set(metric.unit, "s") where metric.name == "gha_job_startup_duration_seconds"
+                      - aggregate_on_attributes("sum", ["arc.installation.name", "arc.scale_set.name"]) where metric.name == "gha_job_startup_duration_seconds"
+                      - set(metric.name, "arc.job.startup.duration") where metric.name == "gha_job_startup_duration_seconds"
                       - set(metric.name, "arc.controller.ephemeral_runner.pending") where metric.name == "gha_controller_pending_ephemeral_runners"
                       - set(metric.name, "arc.controller.ephemeral_runner.running") where metric.name == "gha_controller_running_ephemeral_runners"
                       - set(metric.name, "arc.controller.ephemeral_runner.failed") where metric.name == "gha_controller_failed_ephemeral_runners"
                       - set(metric.name, "arc.controller.ephemeral_runner.outdated") where metric.name == "gha_controller_outdated_ephemeral_runners"
                       - set(metric.name, "arc.controller.listener.running") where metric.name == "gha_controller_running_listeners"
+                  - context: resource
+                    statements:
+                      - delete_key(resource.attributes, "arc.scale_set.name")
 
               memory_limiter:
                 check_interval: 1s
@@ -847,6 +858,13 @@ spec:
             {{ end }}
             {{ $instance := dict "namespace" "arc" "service" "arc" "metrics" $metrics "openmetrics_endpoint" "http://%%host%%:8080/metrics" "tags" (list (printf "arc_installation:%s" $xr.metadata.name)) }}
             {{ $instances := list $instance }}
+            {{ if and $pool (not $scaleSet) }}
+            {{- /* A scale set brings its own Helm values, so its startup histogram can carry job names. */}}
+            {{ $jobs := deepCopy $instance }}
+            {{ $_ := set $jobs "metrics" (append $metrics (dict "gha_job_startup_duration_seconds" "jobs.startup_duration")) }}
+            {{ $_ := set $jobs "tags" (append $instance.tags (printf "name:%s" .name)) }}
+            {{ $instances = list $jobs }}
+            {{ end }}
             {{ if $pool }}
             {{ range $source, $state := dict "gha_idle_runners" "available" "gha_busy_runners" "busy" }}
             {{ $tags := append $instance.tags (printf "cicd.worker.state:%s" $state) }}
