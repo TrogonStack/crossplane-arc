@@ -1,6 +1,7 @@
 """Render the secure pool API through both Crossplane and the upstream chart."""
 
 import json
+import subprocess
 import unittest
 
 import yaml
@@ -147,7 +148,7 @@ class RunnerPoolTests(unittest.TestCase):
         runner = pod["containers"][0]
         self.assertEqual(runner["securityContext"]["runAsUser"], 2000)
         self.assertEqual(pod["securityContext"]["fsGroup"], 2000)
-        init, daemon = pod["initContainers"]
+        _, init, daemon = pod["initContainers"]
         self.assert_hardened(init)
         self.assertEqual(init["image"], runner["image"])
         self.assertEqual(init["securityContext"], runner["securityContext"])
@@ -156,9 +157,7 @@ class RunnerPoolTests(unittest.TestCase):
         self.assertEqual(daemon["name"], "dind")
         self.assertEqual(daemon["image"], spec["docker"]["image"])
         self.assertEqual(daemon["restartPolicy"], "Always")
-        self.assertTrue(daemon["securityContext"]["privileged"])
         self.assertEqual(daemon["startupProbe"]["exec"]["command"], ["docker", "info"])
-        self.assertNotIn("command", daemon)
         self.assertEqual(
             daemon["args"],
             [
@@ -185,6 +184,52 @@ class RunnerPoolTests(unittest.TestCase):
             pod["volumes"][-1]["configMap"]["items"],
             [{"key": "ca.crt", "path": "ca.crt"}],
         )
+
+    def test_unprivileged_docker_has_no_power_over_the_node(self):
+        request = example(docker=True)
+        pod = self.pod(request)
+        request["spec"]["docker"]["mode"] = "unprivileged"
+        self.assertEqual(self.pod(request), pod)
+        request["spec"]["docker"]["mode"] = "privileged"
+        shared = self.pod(request)
+        self.assertNotIn("hostUsers", shared)
+        self.assertNotIn("runtimeClassName", shared)
+        self.assertTrue(shared["initContainers"][1]["securityContext"]["privileged"])
+        self.assertNotIn("command", shared["initContainers"][1])
+        self.assertFalse(pod["hostUsers"])
+        self.assertEqual(pod["runtimeClassName"], "arc-docker")
+        self.assertEqual(pod["containers"], shared["containers"])
+        self.assertEqual(pod["volumes"], shared["volumes"])
+        writable_sys, init, daemon = pod["initContainers"]
+        self.assert_limits(writable_sys)
+        self.assertTrue(writable_sys["securityContext"]["privileged"])
+        self.assertNotIn("volumeMounts", writable_sys)
+        self.assertEqual(init, shared["initContainers"][0])
+        # A privileged daemon would see the node's cgroup tree and fail to start.
+        self.assertFalse(daemon["securityContext"]["privileged"])
+        self.assertEqual(daemon["securityContext"]["procMount"], "Unmasked")
+        self.assertIn('exec dockerd-entrypoint.sh "$@"', daemon["command"][-2])
+        for field in ("args", "env", "image", "resources", "volumeMounts"):
+            self.assertEqual(daemon[field], shared["initContainers"][1][field])
+
+    def test_an_older_privileged_pool_must_choose_its_mode(self):
+        request = example(docker=True)
+
+        def update(live):
+            _, (release,) = render_request(ARC, request, "runner-pool", observed=[live])
+            return release["spec"]["forProvider"]["values"]["template"]["spec"]
+
+        request["spec"]["docker"]["mode"] = "privileged"
+        privileged = compose(request)
+        del request["spec"]["docker"]["mode"]
+        unprivileged = compose(request)
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            update(privileged)
+        self.assertIn("Set docker.mode", caught.exception.stderr)
+        self.assertFalse(update(unprivileged)["hostUsers"])
+        for mode in ("privileged", "unprivileged"):
+            request["spec"]["docker"]["mode"] = mode
+            self.assertEqual("hostUsers" in update(privileged), mode == "unprivileged")
 
     def test_bootstrap_uses_namespace_only_permissions(self):
         for request in (example(), example(docker=True)):

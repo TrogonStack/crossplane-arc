@@ -40,7 +40,9 @@ class PoolSchemaTests(unittest.TestCase):
                 {"key": "example.org/team", "value": "ci", "effect": "NoExecute"},
             ]
         }
-        for request in (restricted, trusted, org):
+        privileged = example(docker=True)
+        privileged["spec"]["docker"]["mode"] = "privileged"
+        for request in (restricted, trusted, privileged, org):
             result = validate(request)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -67,7 +69,7 @@ class PoolSchemaTests(unittest.TestCase):
                 result = validate(request)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 values = compose(request)["spec"]["forProvider"]["values"]
-                _, daemon = values["template"]["spec"]["initContainers"]
+                *_, daemon = values["template"]["spec"]["initContainers"]
                 self.assertEqual(
                     [a for a in daemon["args"] if "registry" in a],
                     [f"--registry-mirror={expected}"],
@@ -127,6 +129,9 @@ class PoolSchemaTests(unittest.TestCase):
             (True, "docker", None),
             (True, "docker.image", "docker:dind"),
             (True, "docker.args", ["--debug"]),
+            (True, "docker.mode", "Unprivileged"),
+            (True, "docker.mode", True),
+            (False, "docker", {"mode": "unprivileged"}),
             (True, "docker.command", ["sh"]),
             (True, "docker.mirror", {"host": "http://mirror.example.org"}),
             (True, "docker.mirror", {"host": "mirror.example.org", "port": 65536}),
