@@ -88,6 +88,10 @@ spec:
                   x-kubernetes-validations:
                     - rule: self == oldSelf
                       message: Keep the SQLite index paired with its original bucket.
+                directDownloads:
+                  type: boolean
+                  description: Let runners download entries straight from S3 with short-lived URLs. Runners need network access to the bucket.
+                  default: false
                 cleanupAfterDays:
                   type: integer
                   minimum: 1
