@@ -110,11 +110,14 @@ spec:
 | `cache.actions`, `cache.buildkit` | Each replaces its shared entry. The other stays shared |
 | `scheduling` | Replaces the shared workers and the workers in the pool's binding |
 
-Run a representative job on that pool, move the value to `poolDefaults` and
-remove it from the pool. A pool cannot turn a shared setting off. Set
-`scheduling` when you create the pool, because an existing release cannot
-move to other workers. An installation with `poolDefaults.karpenter` rejects
-pools with their own `scheduling`.
+Run a representative job on that pool. For `cache` and `docker.mirror`, then
+move the value to `poolDefaults` and remove it from the pool. A pool cannot turn
+a shared setting off.
+
+`scheduling` stays on the pool. `poolDefaults.scheduling` is immutable, and an
+existing release cannot move to other workers, so set the field when you create
+the pool and keep it there. An installation with `poolDefaults.karpenter`
+rejects pools with their own `scheduling`.
 
 ## Wait for reconciliation with Flux (optional)
 
