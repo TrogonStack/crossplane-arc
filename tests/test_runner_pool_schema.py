@@ -4,7 +4,7 @@ import subprocess
 import unittest
 
 import yaml
-from test_runner_pool import ARC, example
+from test_runner_pool import ARC, compose, example
 
 
 def validate(request):
@@ -43,6 +43,35 @@ class PoolSchemaTests(unittest.TestCase):
         for request in (restricted, trusted, org):
             result = validate(request)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_mirror_scheme(self):
+        service = "registry-mirror.registry-mirror.svc"
+        for mirror, expected in (
+            ({"host": "mirror.example.org"}, "https://mirror.example.org"),
+            (
+                {"host": "mirror.example.org", "scheme": "HTTPS"},
+                "https://mirror.example.org",
+            ),
+            (
+                {"host": service, "port": 5000, "scheme": "HTTP"},
+                f"http://{service}:5000",
+            ),
+            (
+                {"host": f"{service}.cluster.local", "scheme": "HTTP"},
+                f"http://{service}.cluster.local",
+            ),
+        ):
+            with self.subTest(mirror=mirror):
+                request = example(docker=True)
+                request["spec"]["docker"]["mirror"] = mirror
+                result = validate(request)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                values = compose(request)["spec"]["forProvider"]["values"]
+                _, daemon = values["template"]["spec"]["initContainers"]
+                self.assertEqual(
+                    [a for a in daemon["args"] if "registry" in a],
+                    [f"--registry-mirror={expected}"],
+                )
 
     def test_rejected_requests(self):
         cases = [
@@ -101,6 +130,15 @@ class PoolSchemaTests(unittest.TestCase):
             (True, "docker.command", ["sh"]),
             (True, "docker.mirror", {"host": "http://mirror.example.org"}),
             (True, "docker.mirror", {"host": "mirror.example.org", "port": 65536}),
+            (True, "docker.mirror", {"host": "mirror.example.org", "scheme": "HTTP"}),
+            (True, "docker.mirror", {"host": "mirror.svc", "scheme": "HTTP"}),
+            (True, "docker.mirror", {"host": "a.b.svc.example.org", "scheme": "HTTP"}),
+            (
+                True,
+                "docker.mirror",
+                {"host": "a.b.svc", "scheme": "HTTP", "caConfigMapRef": {"name": "ca"}},
+            ),
+            (True, "docker.mirror", {"host": "mirror.example.org", "scheme": "http"}),
             (True, "github.runnerGroup", None),
             (True, "github.runnerGroup", "Default"),
             (True, "github.runnerGroup", "NULL"),

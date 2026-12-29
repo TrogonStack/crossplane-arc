@@ -77,12 +77,48 @@ spec:
 
 Use `runner: {profile: restricted}` and omit `github` for a restricted
 pool. A reference inherits the provider, controller, GitHub registration,
-dedicated worker label and taint, listener CA and monitoring. It cannot
-override these or inject other images. Each pool can further narrow placement
+listener settings and monitoring. It cannot override these or inject other
+images. It also inherits the dedicated workers, the [Actions cache](runner-cache.md)
+and, for trusted Docker, the `mirror` and the BuildKit cache. A pool can
+[replace these](#change-a-shared-setting-on-one-pool). Each pool can further narrow placement
 to one [Karpenter capacity type](../reference/runner-pool.md#karpenter-capacity-type)
 that the workers support. Select independent [runner and Docker budgets](../reference/runner-pool.md#isolation-and-resource-limits)
-on each pool. Trusted Docker also inherits the optional HTTPS `mirror`
-and [cache settings](runner-cache.md) from `poolDefaults`.
+on each pool.
+
+## Change a shared setting on one pool
+
+A change to `poolDefaults` reaches every pool that references the
+installation. To try a new value first, set it on one pool.
+
+```yaml
+spec:
+  scheduling:
+    dedicated: {key: workload, value: canary}
+  cache:
+    actions:
+      resultsUrl: http://actions-cache.actions-cache.svc/
+  docker:
+    mirror:
+      scheme: HTTP
+      host: registry-mirror.registry-mirror.svc
+      port: 5000
+```
+
+| Pool field | Effect |
+| --- | --- |
+| `docker.mirror` | Replaces the whole shared mirror, including its port and CA |
+| `cache.actions`, `cache.buildkit` | Each replaces its shared entry. The other stays shared |
+| `scheduling` | Replaces the shared workers and the workers in the pool's binding |
+
+Run a representative job on that pool. For `cache` and `docker.mirror`, then
+move the value to `poolDefaults` and remove it from the pool. A pool cannot turn
+a shared setting off.
+
+`scheduling` stays on the pool. `poolDefaults.scheduling` is immutable, and an
+existing release cannot move to other workers, so set the field when you create
+the pool and keep it there. To change the workers for every pool, create a new
+installation and replacement pools that reference it. An installation with
+`poolDefaults.karpenter` rejects pools with their own `scheduling`.
 
 ## Wait for reconciliation with Flux (optional)
 
