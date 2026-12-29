@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.11.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.10.1...crossplane-arc@v0.11.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* new Docker pools need nodes with the arc-docker runtime. Existing Docker pools keep running, but take no change until docker.mode is set.
+
+### Features
+
+* keep Karpenter from ending running jobs by default ([a6a9d5e](https://github.com/TrogonStack/crossplane-arc/commit/a6a9d5e82502848c140e7e27711bb49f84e99c47))
+* let a trusted Docker pool pull through a mirror in its cluster ([b68f246](https://github.com/TrogonStack/crossplane-arc/commit/b68f24604082f185826bad5e92c330e553c21443))
+* let every runner pool use a shared Actions cache ([b3b25af](https://github.com/TrogonStack/crossplane-arc/commit/b3b25afe06ea19b3efbb581f10fa6aa389eb4751))
+* let one runner pool try a setting before all pools get it ([68f5c63](https://github.com/TrogonStack/crossplane-arc/commit/68f5c633be4f4fec0523b7c82c461caff072c698))
+* let runner pools use in-cluster services and change one shared setting ([efa3c29](https://github.com/TrogonStack/crossplane-arc/commit/efa3c29e2666647918a426b29b935b9d8f75a437))
+* let runners download Actions caches straight from S3 ([916d9c9](https://github.com/TrogonStack/crossplane-arc/commit/916d9c9a567ce19f8c6e2f4ff967afe2b137e46f))
+* let runners download Actions caches straight from S3 ([21cd0cb](https://github.com/TrogonStack/crossplane-arc/commit/21cd0cb318209ca1e6b3751d1a308341cae532e8))
+* run Docker pools without privileges on the node ([e853721](https://github.com/TrogonStack/crossplane-arc/commit/e853721cfd9ba10ffb23693bae702fc158547825))
+* show how long jobs wait for a runner to start ([5f284ff](https://github.com/TrogonStack/crossplane-arc/commit/5f284ff8dfe3c7324d89fe75b8421fe80942a890))
+* show how long jobs wait for a runner to start ([608aa63](https://github.com/TrogonStack/crossplane-arc/commit/608aa6355f8babf5d3a4b2d776ca6319146dcec7))
+* update service images for security fixes and protect running jobs ([5c27252](https://github.com/TrogonStack/crossplane-arc/commit/5c2725231ba3e40e600987a7fe909f505ef3208d))
+
+
+### Bug Fixes
+
+* update the cache and build images for security fixes ([4cbde98](https://github.com/TrogonStack/crossplane-arc/commit/4cbde98bd92c6702860007233126e128f0736a18))
+
 ## [0.10.1](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.10.0...crossplane-arc@v0.10.1) (2026-12-28)
 
 
