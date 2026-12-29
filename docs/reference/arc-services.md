@@ -80,4 +80,9 @@ Before handing off an existing service, stop the old writer and ensure its recon
 
 For the Actions cache, `spec.bucket` and `spec.region` identify the S3 archive store. Bind the cache service account to an IAM role through EKS Pod Identity before the cache pod starts. The association must match the cache namespace and request name. Grant the role access to the bucket and its encryption key. The PVC holds the SQLite index. `spec.cleanupAfterDays` defaults to 7 and `spec.maxSizeBytes` defaults to 53687091200.
 
+By default the server passes every download through its one pod. Set `spec.directDownloads: true` to let it answer with a presigned S3 URL, so the runner reads the archive from the bucket. The server also merges each upload into one object after the save, because S3 cannot serve separate parts as one file. Until the merge ends, a download still passes through the server. Check these points before you turn it on.
+
+- The runners must reach the bucket's S3 endpoint. A runner that cannot reach it gets no cached files. On AWS, use an S3 gateway endpoint to keep this traffic off a NAT gateway.
+- Each URL reads one object and expires after 10 minutes. Anyone who has the URL can use it in that time, so keep it out of public job logs.
+
 The runner image must support redirecting the Actions results endpoint. For an image that honors `CUSTOM_ACTIONS_RESULTS_URL`, set it to `http://actions-cache.actions-cache.svc:80/` for the example. Verify a save and restore across separate runner pods. A healthy HTTP probe alone cannot establish bucket access or runner compatibility.

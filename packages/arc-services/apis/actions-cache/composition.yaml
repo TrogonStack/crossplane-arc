@@ -175,7 +175,12 @@ spec:
                         - name: CACHE_MAX_SIZE_BYTES
                           value: {{ default 53687091200 $spec.maxSizeBytes | int64 | quote }}
                         - name: ENABLE_DIRECT_DOWNLOADS
-                          value: "false"
+                          value: {{ $spec.directDownloads | default false | quote }}
+                        {{- if $spec.directDownloads }}
+                        {{- /* S3 can serve an entry only once its uploaded parts are one object. */}}
+                        - name: EAGER_MERGE
+                          value: "true"
+                        {{- end }}
                         - name: AWS_EC2_METADATA_DISABLED
                           value: "true"
                         {{- if $spec.caConfigMapName }}
