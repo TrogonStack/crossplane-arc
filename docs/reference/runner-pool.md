@@ -183,10 +183,10 @@ overrides.
 
 Without a mirror, Docker pulls directly. A pool with an `installationRef` that
 omits `docker.mirror` uses the mirror in `poolDefaults`, if there is one. The
-mirror uses HTTPS by default. Omit the port for the scheme's standard port and the CA reference for a publicly
-trusted certificate. For a private CA, mount only the public `ca.crt` key from
-a ConfigMap in the runner namespace. The example assumes an existing TLS
-endpoint.
+mirror uses HTTPS by default. Omit the port for the scheme's standard port and
+the CA reference for a publicly trusted certificate. For a private CA, mount
+only the public `ca.crt` key from a ConfigMap in the runner namespace. The
+example assumes an existing TLS endpoint.
 
 ```yaml
 mirror:
