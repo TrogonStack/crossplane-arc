@@ -116,8 +116,9 @@ a shared setting off.
 
 `scheduling` stays on the pool. `poolDefaults.scheduling` is immutable, and an
 existing release cannot move to other workers, so set the field when you create
-the pool and keep it there. An installation with `poolDefaults.karpenter`
-rejects pools with their own `scheduling`.
+the pool and keep it there. To change the workers for every pool, create a new
+installation and replacement pools that reference it. An installation with
+`poolDefaults.karpenter` rejects pools with their own `scheduling`.
 
 ## Wait for reconciliation with Flux (optional)
 
