@@ -250,11 +250,14 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual(
                     volumes["ca"]["configMap"]["name"], spec["caConfigMapName"]
                 )
+                self.assertTrue(container["securityContext"]["readOnlyRootFilesystem"])
                 env = {e["name"]: e["value"] for e in container["env"]}
                 if name == "registry-mirror":
                     self.assertEqual(
                         env["REGISTRY_PROXY_REMOTEURL"], "https://registry-1.docker.io"
                     )
+                    self.assertEqual(env["REGISTRY_LOG_LEVEL"], "info")
+                    self.assertEqual(env["REGISTRY_HTTP_DEBUG_ADDR"], "")
                 else:
                     self.assertEqual(
                         pod["serviceAccountName"],
