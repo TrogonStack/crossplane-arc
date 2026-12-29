@@ -272,7 +272,6 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
 
         docker = example(docker=True)
         docker["spec"]["scheduling"]["dedicated"]["key"] = "builders"
-        docker["spec"]["runner"]["karpenterDoNotDisrupt"] = True
         for request, capacity in (
             (example(), "spot"),
             (docker, "on-demand"),
@@ -287,7 +286,7 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
                 request["spec"]["runner"]["karpenterCapacityType"] = capacity
                 self.assertEqual(render(request), expected)
 
-    def test_karpenter_protection_is_opt_in_and_runner_only(self):
+    def test_karpenter_protection_is_on_by_default_and_runner_only(self):
         key = "karpenter.sh/do-not-disrupt"
         for source in (example, pool):
             for enabled in (True, False, None):
@@ -305,7 +304,7 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
                         release = compose(request)
                     objects = {obj["kind"]: obj for obj in chart_objects(release)}
                     template = objects["AutoscalingRunnerSet"]["spec"]["template"]
-                    if enabled:
+                    if enabled is not False:
                         annotations = template["metadata"]["annotations"]
                         self.assertEqual(annotations.pop(key), "true")
                     self.assertNotIn(key, json.dumps(objects))

@@ -140,7 +140,7 @@ spec:
                       type: RuntimeDefault
                   containers:
                     - name: registry
-                      image: ghcr.io/distribution/distribution:3.0.0@sha256:4ba3adf47f5c866e9a29288c758c5328ef03396cb8f5f6454463655fa8bc83e2
+                      image: ghcr.io/distribution/distribution:3.1.5@sha256:93f96e7500eb57652d2c7cdeb70dd7616c50ba8ddac1d07776862217a976a3cc
                       ports:
                         - name: http
                           containerPort: 5000
@@ -149,6 +149,11 @@ spec:
                           value: https://registry-1.docker.io
                         - name: REGISTRY_PROXY_TTL
                           value: 168h
+                        {{- /* The image logs at debug level and opens an unauthenticated debug port. */}}
+                        - name: REGISTRY_LOG_LEVEL
+                          value: info
+                        - name: REGISTRY_HTTP_DEBUG_ADDR
+                          value: ""
                         {{- if $spec.caConfigMapName }}
                         - name: SSL_CERT_FILE
                           value: /etc/ca-bundle/ca-certificates.crt
@@ -157,6 +162,7 @@ spec:
                         {{- end }}
                       securityContext:
                         allowPrivilegeEscalation: false
+                        readOnlyRootFilesystem: true
                         capabilities:
                           drop: [ALL]
                       startupProbe:

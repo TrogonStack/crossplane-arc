@@ -135,7 +135,8 @@ spec:
                       description: Require this Karpenter capacity type for runner pods. Omit to leave the choice to the NodePool.
                     karpenterDoNotDisrupt:
                       type: boolean
-                      description: Ask Karpenter to avoid voluntary disruption of runner pods. Disabled by default.
+                      default: true
+                      description: Ask Karpenter to avoid voluntary disruption of runner pods, because a job cannot resume on another node.
                     imageProfile: *name
                     image: &image
                       type: string

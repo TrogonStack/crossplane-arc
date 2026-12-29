@@ -229,7 +229,7 @@ spec:
                             items: [{key: ca-certificates.crt, path: ca-certificates.crt}]
                           {{- end }}
                   template:
-                    {{- if $s.runner.karpenterDoNotDisrupt }}
+                    {{- if ne (toString $s.runner.karpenterDoNotDisrupt) "false" }}
                     metadata:
                       annotations:
                         karpenter.sh/do-not-disrupt: "true"

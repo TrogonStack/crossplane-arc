@@ -142,16 +142,15 @@ configure the allowed types on the NodePool.
 
 ## Karpenter disruption
 
-Set `spec.runner.karpenterDoNotDisrupt: true` for jobs that cannot resume
-after a voluntary node disruption. Both profiles support this setting on
-standalone pools and pools that reference an installation. It adds
-`karpenter.sh/do-not-disrupt: "true"` to runner pods only. The listener and
-controller stay unchanged. Omit the field or set it to `false` to leave
-the annotation off.
+A job cannot resume on another node, so runner pods carry
+`karpenter.sh/do-not-disrupt: "true"` by default. Karpenter then waits for the
+job before it consolidates or replaces the node. The listener and controller
+carry no annotation. The annotation cannot prevent Spot interruptions, node
+expiration or forced termination.
 
-The annotation can delay node consolidation and drift replacement while
-runner pods exist, including idle runners kept by `capacity.min`. It cannot
-prevent Spot interruptions, node expiration or forced termination.
+An idle runner kept by `capacity.min` also holds its node. Set
+`spec.runner.karpenterDoNotDisrupt: false` on a pool with idle runners when
+lower node cost matters more than an occasional failed job.
 
 ## Docker and registry trust
 
