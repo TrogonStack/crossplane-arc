@@ -99,6 +99,38 @@ class RunnerPoolTests(unittest.TestCase):
         self.assertNotIn("DOCKER_HOST", {e["name"] for e in runner.get("env", [])})
         self.assertEqual(runner["resources"]["limits"]["cpu"], "2")
 
+    def test_startup_metric_stays_small(self):
+        release = compose(example())
+        (scale_set,) = [
+            r["spec"]
+            for r in chart_objects(release)
+            if r["kind"] == "AutoscalingRunnerSet"
+        ]
+        metrics = scale_set["listenerMetrics"]
+        startup = metrics["histograms"]["gha_job_startup_duration_seconds"]
+        self.assertEqual(startup["labels"], [])
+        self.assertLess(len(startup["buckets"]), 10)
+        # The list replaces ARC's own, so every metric it exports must be here.
+        self.assertEqual(
+            {name for kind in metrics.values() for name in kind},
+            {
+                "gha_assigned_jobs",
+                "gha_busy_runners",
+                "gha_completed_jobs_total",
+                "gha_desired_runners",
+                "gha_idle_runners",
+                "gha_job_execution_duration_seconds",
+                "gha_job_startup_duration_seconds",
+                "gha_max_runners",
+                "gha_min_runners",
+                "gha_registered_runners",
+                "gha_running_jobs",
+                "gha_started_jobs_total",
+            },
+        )
+        for gauge in metrics["gauges"].values():
+            self.assertIn("name", gauge["labels"])
+
     def test_listener_tolerations_leave_the_runner_pod_alone(self):
         def specs(request):
             objects = {obj["kind"]: obj for obj in chart_objects(compose(request))}

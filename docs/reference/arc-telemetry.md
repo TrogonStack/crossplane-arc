@@ -192,6 +192,7 @@ non-monotonic integer Sum with unit `{worker}` and required attribute
 | Maximum runners | `arc.runner.limit` | `{worker}` gauge |
 | Assigned and running jobs | `arc.job.assigned`, `arc.job.running` | `{job}` |
 | Started and completed jobs | `arc.job.starts`, `arc.job.completions` | `{job}` monotonic counters |
+| Job startup time | `arc.job.startup.duration` | `s` histogram |
 | Controller runner counts | `arc.controller.ephemeral_runner.pending`, `.running`, `.failed`, `.outdated` | `{worker}` |
 | Running listeners | `arc.controller.listener.running` | `{listener}` |
 
@@ -202,12 +203,53 @@ the custom `arc.*` namespace. Worker attributes include `arc.installation.name`,
 `arc.scale_set.name` and `k8s.namespace.name` when available. Review job-name
 cardinality before enabling collection for workflows with dynamic job names.
 
+## Job startup time
+
+`gha_job_startup_duration_seconds` measures from the moment GitHub assigns a
+job to the pool until a runner takes it. It covers starting a node, pulling
+images and starting the pod.
+
+**It leaves out the wait while a pool is full.** GitHub assigns a pool no more
+jobs than `capacity.max`, and the clock starts at the assignment. For the same
+reason, assigned minus running jobs stays at zero for jobs that wait behind a
+full pool. To see that wait, compare running jobs with the runner limit. A pool
+that stays at its limit needs a higher `capacity.max`. GitHub's own job times
+are the only source for the full wait.
+
+An `ARCRunnerPool` exports this histogram without job labels, with limits at
+10, 30, 60, 120, 300, 600 and 1800 seconds. That is ten series per pool. ARC's
+default is 48 series for every job name. An `ARCRunnerScaleSet` keeps ARC's
+default unless its `listenerMetrics` value says otherwise.
+
+ARC puts no pool name on any job metric. The Collector examples copy it from
+the runner gauges in the same scrape. The Datadog check adds it as the `name`
+tag.
+
+## Runner version
+
+GitHub refuses a runner whose version is too old. ARC then deletes that runner
+and stops the pool's listener until the runner settings change. Do not alert on
+`gha_controller_outdated_ephemeral_runners`. It returns to zero as soon as ARC
+deletes the runner, while the pool stays stopped.
+
+Alert on the missing listener instead.
+
+- With Prometheus, [`ARCListenerMissing`](arc-installation.md#prometheus-operator)
+  covers every pool under `components`.
+- With Datadog, alert when `arc.runners.max` stops reporting for a pool's
+  `name`. The installation's own listener monitor fires only when no listener
+  runs at all.
+
 ## Datadog compatibility
 
 The optional `spec.datadog` path uses native OpenMetrics Autodiscovery.
 It projects the worker metric name and state tags as Datadog gauges.
 The Agent attaches tags per check instance. Each listener uses one instance
-for ARC metrics and one per worker state, with separate scrapes. Existing
+for ARC metrics and one per worker state, with separate scrapes. An
+`ARCRunnerPool` reports startup time as `arc.jobs.startup_duration.count`,
+`.sum` and `.bucket`. Divide the sum by the count for the average. Filter
+`.bucket` by its `upper_bound` tag for the share of jobs that started in time.
+Existing
 `ARCRunnerScaleSet` listeners retain the `arc.runners.idle` and
 `arc.runners.busy` aliases. The controller monitors retain their existing
 queries. Avoid sending both the OTLP and native worker series to the same

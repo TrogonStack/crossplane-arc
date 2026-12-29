@@ -116,8 +116,11 @@ spec:
             {{ $endpoint := "http://%%host%%:8080/metrics" }}
             {{ $metrics := list (dict "gha_assigned_jobs" "jobs.assigned") (dict "gha_running_jobs" "jobs.running")
                 (dict "gha_registered_runners" "runners.registered") (dict "gha_desired_runners" "runners.desired")
-                (dict "gha_max_runners" "runners.max") (dict "gha_started_jobs" "jobs.started") (dict "gha_completed_jobs" "jobs.completed") }}
-            {{ $instances := list (dict "namespace" "arc" "service" "arc" "openmetrics_endpoint" $endpoint "tags" $tags "metrics" $metrics) }}
+                (dict "gha_max_runners" "runners.max") (dict "gha_started_jobs" "jobs.started") (dict "gha_completed_jobs" "jobs.completed")
+                (dict "gha_job_startup_duration_seconds" "jobs.startup_duration") }}
+            {{- /* ARC puts no pool name on job metrics. */}}
+            {{ $poolTags := append $tags (printf "name:%s" $xr.metadata.name) }}
+            {{ $instances := list (dict "namespace" "arc" "service" "arc" "openmetrics_endpoint" $endpoint "tags" $poolTags "metrics" $metrics) }}
             {{ range $metric, $state := dict "gha_idle_runners" "available" "gha_busy_runners" "busy" }}
             {{ $workerTags := append $tags (printf "cicd.worker.state:%s" $state) }}
             {{ $instances = append $instances (dict "namespace" "cicd" "service" "arc" "openmetrics_endpoint" $endpoint "tags" $workerTags "metrics" (list (dict $metric "worker.count"))) }}
@@ -191,6 +194,22 @@ spec:
                   runnerScaleSetName: {{ $xr.metadata.name | quote }}
                   minRunners: {{ $s.capacity.min | default 0 }}
                   maxRunners: {{ $s.capacity.max }}
+                  {{- /* Setting any metric replaces ARC's whole default list, so this repeats it.
+                         Only the startup histogram differs. ARC's default is 45 buckets for
+                         every job name, and each one is a billed series in most backends. */}}
+                  {{- $job := list "enterprise" "organization" "repository" "job_name" "event_name" }}
+                  {{- $result := append $job "job_result" }}
+                  listenerMetrics:
+                    counters:
+                      gha_started_jobs_total: {labels: {{ $job | mustToJson }}}
+                      gha_completed_jobs_total: {labels: {{ $result | mustToJson }}}
+                    gauges:
+                      {{- range list "assigned_jobs" "running_jobs" "registered_runners" "busy_runners" "idle_runners" "desired_runners" "min_runners" "max_runners" }}
+                      gha_{{ . }}: {labels: [enterprise, organization, repository, name, namespace]}
+                      {{- end }}
+                    histograms:
+                      gha_job_startup_duration_seconds: {labels: [], buckets: [10, 30, 60, 120, 300, 600, 1800]}
+                      gha_job_execution_duration_seconds: {labels: {{ $result | mustToJson }}}
                   listenerTemplate:
                     {{- with $s.monitoring }}
                     metadata:
