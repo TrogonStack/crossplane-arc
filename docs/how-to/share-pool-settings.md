@@ -18,8 +18,9 @@ An installation can also manage the controller through its normal components.
    before registration.
 1. Choose one trust boundary per installation. For restricted execution use
    a restricted namespace and omit the Docker image. The Docker example needs
-   a privileged namespace, dedicated group, worker label and matching
-   NoSchedule taint. Verify the workers before routing jobs.
+   a privileged namespace, dedicated group, worker label, matching
+   NoSchedule taint and [prepared nodes](../reference/runner-pool.md#prepare-the-nodes).
+   Verify the workers before routing jobs.
 1. When reusing a ProviderConfig, omit `createHelmProviderConfig` and name
    the existing object in `poolDefaults.providerConfigRef`. To create one,
    use the example's `in-cluster` setting in an unused namespace or one where

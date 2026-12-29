@@ -12,6 +12,7 @@ Helm Release with the same name. No post-renderer or patch ConfigMap is involved
 | GitHub scope | Repository, or organization with a named group | Organization with a dedicated non-default group |
 | Worker placement | Standard scheduling or dedicated | Dedicated label and matching taint required |
 | Pod Security admission | Enforce `restricted` | Separate privileged namespace |
+| Node setup | None | The [`arc-docker` runtime](#prepare-the-nodes), unless `docker.mode` is `privileged` |
 
 ## Required inputs
 
@@ -155,11 +156,11 @@ lower node cost matters more than an occasional failed job.
 ## Docker and registry trust
 
 The trusted profile requires a digest-pinned `docker.image` compatible with
-the Docker daemon entrypoint. Only the daemon is privileged. The runner
-can control it through the pod-local Unix socket, so treat every job on
-this pool as privileged. Never route untrusted pull requests here. Use
-a job-local BuildKit builder through Docker. Neither profile mounts a shared
-host builder socket.
+the Docker daemon entrypoint. The runner controls the daemon through the
+pod-local Unix socket, so every job on this pool has the daemon's power.
+[`docker.mode`](#docker-mode) sets how much of that power reaches the node.
+Never route untrusted pull requests here. Use a job-local BuildKit builder
+through Docker. Neither profile mounts a shared host builder socket.
 
 The `trusted-dind` runner and Docker daemon mount the same disk-backed
 `emptyDir` at `/home/runner/_work`. Docker resolves bind sources in the
@@ -228,6 +229,86 @@ listener:
     - key: CriticalAddonsOnly
       operator: Exists
 ```
+
+## Docker mode
+
+By default, a Docker pool has no privileges on the node. The whole pod runs in a
+Linux user namespace, so root in the pod, in the Docker daemon and in every
+container of the job is an ordinary user on the node. Jobs keep
+`docker run --privileged`, Buildx, service containers and memory limits.
+
+Set `docker.mode: privileged` only for nodes that you cannot
+[prepare](#prepare-the-nodes).
+
+| A job tries to | `unprivileged` (default) | `privileged` |
+| --- | --- | --- |
+| Read the node's disk through a device | Blocked | Allowed |
+| Change a kernel setting of the node | Blocked | Allowed |
+| Read the node's kernel log | Blocked | Allowed |
+
+**The default is still not a boundary for untrusted code.** Jobs share the
+node's kernel, so a kernel flaw can still give a job the node. The dedicated
+runner group and workers stay required.
+
+This is not Docker's own rootless mode. The daemon still runs as root inside the
+pod, so it needs no extra network or storage driver.
+
+### Prepare the nodes
+
+The nodes need Kubernetes 1.33 or later, containerd 2.1 or later and Linux 6.3
+or later. Docker must also create cgroups for its containers, which containerd
+refuses by default. Add a runtime that allows it, instead of changing the
+default for every pod on the node.
+
+```toml
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.arc-docker]
+runtime_type = "io.containerd.runc.v2"
+cgroup_writable = true
+
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.arc-docker.options]
+SystemdCgroup = true
+```
+
+If the node's own `runc` runtime sets `base_runtime_spec`, copy that line too. On
+Amazon Linux 2023 for EKS it is
+`base_runtime_spec = "/etc/containerd/base-runtime-spec.json"`, and the text goes
+in `spec.containerd.config` of the `NodeConfig` in the node's user data.
+
+Then create the RuntimeClass. The pool always uses the name `arc-docker`.
+
+```yaml
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: arc-docker
+handler: arc-docker
+```
+
+Without the RuntimeClass, the cluster rejects the runner pods. On a node without
+the runtime, a pod stays in `ContainerCreating` and its events name the missing
+runtime.
+
+### Upgrade an existing pool
+
+A pool from an older release is privileged and has no `docker.mode`. It keeps
+running as it is, but it reports `Synced=False` and takes no other change until
+you choose a mode.
+
+1. Set `docker.mode: privileged` on each pool, together with the upgrade.
+1. Prepare the nodes and create the RuntimeClass.
+1. Set one pool to `unprivileged` and run its real jobs. Then move the others and
+   remove the field.
+
+### What `unprivileged` changes in the pod
+
+- The daemon container is not privileged. It gets all capabilities, which count
+  only inside the pod, and its own cgroup tree. The containers of a job then
+  count toward the daemon's resource limits.
+- The daemon starts through `dockerd-entrypoint.sh` from the image. A custom
+  image's own entrypoint does not run.
+- The `writable-sys` container does nothing and exits. Its presence makes the
+  runtime mount a writable `/sys`, which `docker run --privileged` needs.
+- The Kubernetes namespace still needs the `privileged` Pod Security level.
 
 ## Integration and compatibility
 

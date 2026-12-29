@@ -199,6 +199,10 @@ spec:
                     image: *image
                     size: *size
                     resources: *resources
+                    mode:
+                      type: string
+                      enum: [privileged, unprivileged]
+                      description: What Docker may do on the node. Defaults to unprivileged, which needs the RuntimeClass arc-docker.
                     mirror:
                       type: object
                       description: Docker Hub mirror. The optional ConfigMap must contain ca.crt.

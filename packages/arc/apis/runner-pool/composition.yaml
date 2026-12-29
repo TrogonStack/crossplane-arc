@@ -147,6 +147,11 @@ spec:
             {{ $runnerResources := $s.runner.resources | default (get $sizes ($s.runner.size | default "small")) }}
             {{ $uid := $s.runner.uid | default 1001 }}
             {{ $security := dict "runAsNonRoot" true "runAsUser" $uid "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")) "seccompProfile" (dict "type" "RuntimeDefault") }}
+            {{ $unprivileged := and $trusted (ne ($s.docker.mode | default "unprivileged") "privileged") }}
+            {{- /* An older pool has no mode and is privileged. Its nodes may lack the runtime, so keep it running. */}}
+            {{ if and $unprivileged $release (not $s.docker.mode) (not (hasKey $release.spec.forProvider.values.template.spec "hostUsers")) }}
+            {{ fail "Set docker.mode. This pool is privileged, and the default is now unprivileged" }}
+            {{ end }}
             {{ $mirror := $s.docker.mirror | default dict }}
             {{ $scheme := $mirror.scheme | default "HTTPS" | lower }}
             {{ $registry := $mirror.host | default "" }}
@@ -256,6 +261,10 @@ spec:
                     spec:
                       automountServiceAccountToken: false
                       enableServiceLinks: false
+                      {{- if $unprivileged }}
+                      hostUsers: false
+                      runtimeClassName: arc-docker
+                      {{- end }}
                       securityContext:
                         fsGroup: {{ $uid }}
                         {{- if $trusted }}
@@ -323,6 +332,17 @@ spec:
                             {{- end }}
                       {{- if $trusted }}
                       initContainers:
+                        {{- if $unprivileged }}
+                        {{- /* A privileged container in the pod makes the runtime mount a writable /sys.
+                               Without it the kernel refuses "docker run --privileged", which Buildx uses. */}}
+                        - name: writable-sys
+                          image: {{ $s.docker.image | quote }}
+                          command: ["true"]
+                          securityContext: {privileged: true}
+                          resources:
+                            requests: {cpu: 10m, memory: 16Mi, ephemeral-storage: 16Mi}
+                            limits: {cpu: 100m, memory: 64Mi, ephemeral-storage: 64Mi}
+                        {{- end }}
                         - name: init-dind-externals
                           image: {{ $s.runner.image | quote }}
                           command: [cp]
@@ -336,7 +356,24 @@ spec:
                         - name: dind
                           image: {{ $s.docker.image | quote }}
                           restartPolicy: Always
+                          {{- if $unprivileged }}
+                          {{- /* Not privileged, because a privileged container gets the node's cgroup tree,
+                                 where this namespace can write nothing. */}}
+                          securityContext:
+                            privileged: false
+                            allowPrivilegeEscalation: true
+                            capabilities: {add: [ALL]}
+                            procMount: Unmasked
+                            seccompProfile: {type: Unconfined}
+                            appArmorProfile: {type: Unconfined}
+                          command:
+                            - sh
+                            - -ec
+                            - mount -o remount,bind,rw /sys && exec dockerd-entrypoint.sh "$@"
+                            - dind
+                          {{- else }}
                           securityContext: {privileged: true}
+                          {{- end }}
                           resources: {{ $s.docker.resources | default (get $sizes ($s.docker.size | default "small")) | mustToJson }}
                           args:
                             - dockerd

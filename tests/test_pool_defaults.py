@@ -93,7 +93,7 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
             cpu["valueFrom"]["resourceFieldRef"],
             {"containerName": "runner", "resource": "limits.cpu", "divisor": "1"},
         )
-        daemon = pod["initContainers"][1]
+        daemon = pod["initContainers"][-1]
         self.assertIn("--registry-mirror=https://mirror.example.org", daemon["args"])
         self.assertEqual(daemon["image"], defaults["imageProfiles"][0]["docker"])
         listener = scale["listenerTemplate"]
@@ -348,7 +348,7 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
                     pod = expected["template"]["spec"]
                     (runner,) = pod["containers"]
                     if docker:
-                        _, daemon = pod["initContainers"]
+                        *_, daemon = pod["initContainers"]
                         self.assertEqual(daemon["name"], "dind")
                         work = {"name": "work", "mountPath": "/home/runner/_work"}
                         self.assertIn({"name": "work", "emptyDir": {}}, pod["volumes"])
@@ -447,7 +447,7 @@ class PoolDefaultsTests(InstallationSchemaTestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             values = resolve(request, parent)["spec"]["forProvider"]["values"]
             pod = values["template"]["spec"]
-            daemon = pod["initContainers"][1]
+            daemon = pod["initContainers"][-1]
             env = runner_env(pod)
             return {
                 "mirror": [a for a in daemon["args"] if "mirror" in a],
