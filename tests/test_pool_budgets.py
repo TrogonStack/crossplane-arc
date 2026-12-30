@@ -28,7 +28,7 @@ class PoolBudgetTests(unittest.TestCase):
         objects = {obj["kind"]: obj for obj in chart_objects(compose(request))}
         pod = objects["AutoscalingRunnerSet"]["spec"]["template"]["spec"]
         (runner,) = pod["containers"]
-        _, init, daemon = pod["initContainers"]
+        init, daemon = pod["initContainers"]
         self.assertEqual(runner["resources"], spec["runner"]["resources"])
         self.assertEqual(daemon["resources"], spec["docker"]["resources"])
         self.assertEqual(init["resources"]["limits"]["memory"], "512Mi")

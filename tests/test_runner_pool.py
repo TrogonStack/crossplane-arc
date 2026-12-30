@@ -180,7 +180,7 @@ class RunnerPoolTests(unittest.TestCase):
         runner = pod["containers"][0]
         self.assertEqual(runner["securityContext"]["runAsUser"], 2000)
         self.assertEqual(pod["securityContext"]["fsGroup"], 2000)
-        _, init, daemon = pod["initContainers"]
+        init, daemon = pod["initContainers"]
         self.assert_hardened(init)
         self.assertEqual(init["image"], runner["image"])
         self.assertEqual(init["securityContext"], runner["securityContext"])
@@ -227,22 +227,18 @@ class RunnerPoolTests(unittest.TestCase):
         self.assertNotIn("hostUsers", shared)
         self.assertNotIn("runtimeClassName", shared)
         self.assertTrue(shared["initContainers"][1]["securityContext"]["privileged"])
-        self.assertNotIn("command", shared["initContainers"][1])
         self.assertFalse(pod["hostUsers"])
         self.assertEqual(pod["runtimeClassName"], "arc-docker")
         self.assertEqual(pod["containers"], shared["containers"])
         self.assertEqual(pod["volumes"], shared["volumes"])
-        writable_sys, init, daemon = pod["initContainers"]
-        self.assert_limits(writable_sys)
-        self.assertTrue(writable_sys["securityContext"]["privileged"])
-        self.assertNotIn("volumeMounts", writable_sys)
+        for container in pod["initContainers"] + pod["containers"]:
+            self.assertFalse(container["securityContext"].get("privileged", False))
+        init, daemon = pod["initContainers"]
         self.assertEqual(init, shared["initContainers"][0])
-        # A privileged daemon would see the node's cgroup tree and fail to start.
-        self.assertFalse(daemon["securityContext"]["privileged"])
         self.assertEqual(daemon["securityContext"]["procMount"], "Unmasked")
-        self.assertIn('exec dockerd-entrypoint.sh "$@"', daemon["command"][-2])
-        for field in ("args", "env", "image", "resources", "volumeMounts"):
-            self.assertEqual(daemon[field], shared["initContainers"][1][field])
+        self.assertNotIn("command", daemon)
+        same = {**shared["initContainers"][1], "securityContext": None}
+        self.assertEqual({**daemon, "securityContext": None}, same)
 
     def test_an_older_privileged_pool_must_choose_its_mode(self):
         request = example(docker=True)

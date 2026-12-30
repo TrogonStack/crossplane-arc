@@ -93,5 +93,5 @@ python3 tools/render_upgrade.py release.json > candidate.yaml
 Run the same verification task as the pull request from the repository root with [mise](https://mise.jdx.dev/). The tests stage and extract the packages in a temporary loopback registry and check that retries reuse the archive without rebuilding. Publication tests use loopback registries. Pool tests use Docker and pull public function images and the digest-pinned ARC Helm chart. No cluster is required.
 
 ```sh
-mise run github:workflows:publish:verify
+mise run github:workflows:verify
 ```

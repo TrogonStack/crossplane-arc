@@ -16,7 +16,7 @@ Allow the repository to create GHCR packages and write to existing ones. Package
 
 1. Merge changes into `main` with Conventional Commit titles such as `feat: add a runner option` or `fix: preserve runner labels`. When upgrading a provider or function, update its digest in every parent and the [runtime versions](../../packages/runtime-versions.yaml) together.
 1. Review the release pull request opened by [Release Please](../../.github/release-please-config.json). All four packages share one version. The first release is `0.1.0`. Check the changelog and [manifest](../../.github/release-please-manifest.json) against the version label in the [installation template](../../packages/crossplane-arc/examples/configuration.yaml.tmpl). Keep its version marker and the digest placeholders intact.
-1. Run `mise run github:workflows:publish:verify` locally or check the read-only **verify** job on the pull request. It tests the artifacts, retries and tag conflicts in disposable local registries.
+1. Run `mise run github:workflows:verify` locally or check the read-only **verify** job on the pull request. It tests the artifacts, retries and tag conflicts in disposable local registries.
 1. Merge the release pull request when ready to publish. The Releaser app creates the Git tag and GitHub release, for example `crossplane-arc@v0.1.0`. Release Please passes the tag and commit to the package workflow. Drafts and prereleases do not publish packages.
 
 If Releaser access was unavailable, restore it and run **Release Please** on `main` to resume.

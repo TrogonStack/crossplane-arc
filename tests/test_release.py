@@ -474,9 +474,14 @@ class RegistryReleaseTests(unittest.TestCase):
         self.assertIn(f'"{VERSION}" # x-release-please-version', EXAMPLE.read_text())
 
     def test_workflow_runs_executable_mise_tasks(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yaml").read_text())
-        tasks = ROOT / ".config/mise/tasks/github/workflows/publish"
-        for job in workflow["jobs"].values():
+        jobs = [
+            job
+            for name in ("publish", "verify")
+            for job in yaml.safe_load(
+                (ROOT / f".github/workflows/{name}.yaml").read_text()
+            )["jobs"].values()
+        ]
+        for job in jobs:
             installed = False
             for step in job["steps"]:
                 if step.get("uses", "").startswith("jdx/mise-action@"):
@@ -484,9 +489,11 @@ class RegistryReleaseTests(unittest.TestCase):
                 if "run" in step:
                     self.assertTrue(installed, step["run"])
                     self.assertRegex(
-                        step["run"], r"^mise run github:workflows:publish:[a-z-]+\Z"
+                        step["run"],
+                        r"^mise run github:workflows:(publish:[a-z-]+|verify)\Z",
                     )
-                    task = tasks / step["run"].split(":")[-1]
+                    name = step["run"].removeprefix("mise run ").replace(":", "/")
+                    task = ROOT / ".config/mise/tasks" / name
                     self.assertTrue(task.is_file() and os.access(task, os.X_OK), task)
 
     def test_upbound_login_is_only_in_the_reusable_publish_job(self):
@@ -503,7 +510,7 @@ class RegistryReleaseTests(unittest.TestCase):
         workflow = yaml.load(
             (workflows / "publish.yaml").read_text(), Loader=yaml.BaseLoader
         )
-        self.assertEqual(set(workflow["on"]), {"pull_request", "workflow_call"})
+        self.assertEqual(set(workflow["on"]), {"workflow_call"})
         expected = {
             "UPBOUND_PROJECT_ID",
             "UPBOUND_WORKLOAD_IDENTITY_PROVIDER",
@@ -516,9 +523,8 @@ class RegistryReleaseTests(unittest.TestCase):
             workflow["on"]["workflow_call"]["inputs"]["publish_upbound"]["default"],
             "false",
         )
-        self.assertNotIn("UPBOUND_", str(workflow["jobs"]["verify"]))
+        self.assertNotIn("UPBOUND_", str(workflow["jobs"]["resolve"]))
         job = workflow["jobs"]["publish"]
-        self.assertIn("github.event_name != 'pull_request'", job["if"])
         self.assertEqual(job["permissions"]["id-token"], "write")
         upbound_steps = [
             step
@@ -537,6 +543,15 @@ class RegistryReleaseTests(unittest.TestCase):
             ],
             ["ghcr.io", "xpkg.upbound.io"],
         )
+
+    def test_a_pull_request_can_only_read(self):
+        text = (ROOT / ".github/workflows/verify.yaml").read_text()
+        workflow = yaml.load(text, Loader=yaml.BaseLoader)
+        self.assertEqual(set(workflow["on"]), {"pull_request"})
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertEqual(set(workflow["jobs"]), {"verify"})
+        self.assertNotIn("permissions", workflow["jobs"]["verify"])
+        self.assertNotIn("secrets.", text)
 
     def test_only_stable_tags_and_known_destinations(self):
         self.assertEqual(validate(TAG, REVISION, "ghcr.io"), VERSION)

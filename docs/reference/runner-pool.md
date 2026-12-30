@@ -301,14 +301,33 @@ you choose a mode.
 
 ### What `unprivileged` changes in the pod
 
-- The daemon container is not privileged. It gets all capabilities, which count
-  only inside the pod, and its own cgroup tree. The containers of a job then
-  count toward the daemon's resource limits.
-- The daemon starts through `dockerd-entrypoint.sh` from the image. A custom
-  image's own entrypoint does not run.
-- The `writable-sys` container does nothing and exits. Its presence makes the
-  runtime mount a writable `/sys`, which `docker run --privileged` needs.
+- No container of the pod is privileged. The daemon container gets all
+  capabilities, which count only inside the pod, and its own cgroup tree. The
+  containers of a job then count toward the daemon's resource limits.
+- `docker run --privileged`, and so a Buildx `docker-container` builder, needs an
+  image with [one more file](#privileged-containers-in-a-job).
 - The Kubernetes namespace still needs the `privileged` Pod Security level.
+
+### Privileged containers in a job
+
+Docker gives `docker run --privileged` a writable `/sys`. The kernel refuses that
+in an unprivileged pod and allows a read-only one, so a job on the stock `docker`
+image fails with `error mounting "sysfs"`. Put this script in the pool's Docker
+image as `/usr/local/sbin/runc`, which comes before the image's own `runc`:
+
+```sh
+#!/bin/sh
+for arg; do
+  if [ "$previous" = --bundle ]; then
+    sed -i 's#"type":"sysfs","source":"sysfs","options":\[#&"ro",#' "$arg/config.json"
+  fi
+  previous=$arg
+done
+exec /usr/local/bin/runc "$@"
+```
+
+Jobs that never start a privileged container need no change to the image. Jobs
+that write to `/sys` need `docker.mode: privileged`.
 
 ## Integration and compatibility
 

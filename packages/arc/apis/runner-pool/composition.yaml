@@ -332,17 +332,6 @@ spec:
                             {{- end }}
                       {{- if $trusted }}
                       initContainers:
-                        {{- if $unprivileged }}
-                        {{- /* A privileged container in the pod makes the runtime mount a writable /sys.
-                               Without it the kernel refuses "docker run --privileged", which Buildx uses. */}}
-                        - name: writable-sys
-                          image: {{ $s.docker.image | quote }}
-                          command: ["true"]
-                          securityContext: {privileged: true}
-                          resources:
-                            requests: {cpu: 10m, memory: 16Mi, ephemeral-storage: 16Mi}
-                            limits: {cpu: 100m, memory: 64Mi, ephemeral-storage: 64Mi}
-                        {{- end }}
                         - name: init-dind-externals
                           image: {{ $s.runner.image | quote }}
                           command: [cp]
@@ -366,11 +355,6 @@ spec:
                             procMount: Unmasked
                             seccompProfile: {type: Unconfined}
                             appArmorProfile: {type: Unconfined}
-                          command:
-                            - sh
-                            - -ec
-                            - mount -o remount,bind,rw /sys && exec dockerd-entrypoint.sh "$@"
-                            - dind
                           {{- else }}
                           securityContext: {privileged: true}
                           {{- end }}

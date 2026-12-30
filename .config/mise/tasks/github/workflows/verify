@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Run every test, including a practice publication to a local registry"
+set -euo pipefail
+# shellcheck source=.config/mise/lib/python.sh
+source "$MISE_PROJECT_ROOT/.config/mise/lib/python.sh"
+
+release_python -m unittest discover -s tests -p 'test_*.py' -v
