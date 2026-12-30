@@ -91,7 +91,8 @@ class ServiceTests(unittest.TestCase):
                     text=True,
                 )
                 self.assertNotEqual(result.returncode, 0)
-                report = json.loads(result.stdout)
+                # The first run on a machine prints a download line before the JSON.
+                report = json.loads(result.stdout[result.stdout.index("{") :])
                 self.assertEqual(report["summary"]["missingSchemas"], 0)
                 self.assertEqual(report["summary"]["valid"], 3)
                 self.assertEqual(report["summary"]["invalid"], 4)
