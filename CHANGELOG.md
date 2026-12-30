@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.12.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.11.0...crossplane-arc@v0.12.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* in unprivileged mode, "docker run --privileged" and Buildx docker-container builders need a runc script in the pool's Docker image. The runner pool reference has the script.
+
+### Features
+
+* run Docker pools without any privileged container ([8890e0f](https://github.com/TrogonStack/crossplane-arc/commit/8890e0f47b57da23bca4f5154b320cf610a56cc6))
+
+
+### Bug Fixes
+
+* start the Docker image's own entrypoint in both modes ([ccc0abc](https://github.com/TrogonStack/crossplane-arc/commit/ccc0abc1339dbdfb564dc4950987d31186d51141))
+
 ## [0.11.0](https://github.com/TrogonStack/crossplane-arc/compare/crossplane-arc@v0.10.1...crossplane-arc@v0.11.0) (2026-12-29)
 
 
