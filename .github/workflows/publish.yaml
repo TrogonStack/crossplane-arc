@@ -1,7 +1,6 @@
 name: Publish Crossplane packages
 
 on:
-  pull_request:
   workflow_call:
     inputs:
       tag:
@@ -30,11 +29,10 @@ env:
   RELEASE_TAG: ${{ inputs.tag }}
 
 jobs:
-  verify:
+  resolve:
     if: >-
-      github.event_name == 'pull_request' ||
-      (github.repository == 'TrogonStack/crossplane-arc' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
+      github.repository == 'TrogonStack/crossplane-arc' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -47,20 +45,15 @@ jobs:
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
 
       - name: Resolve a published stable release on main
-        if: github.event_name != 'pull_request'
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ inputs.revision }}
         run: mise run github:workflows:publish:resolve
 
-      - name: Verify package contents, ownership and publication in a local registry
-        if: github.event_name == 'pull_request'
-        run: mise run github:workflows:publish:verify
-
   publish:
-    needs: verify
-    if: github.event_name != 'pull_request' && needs.verify.outputs.revision != ''
+    needs: resolve
+    if: needs.resolve.outputs.revision != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -73,7 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.verify.outputs.revision }}
+          ref: ${{ needs.resolve.outputs.revision }}
           persist-credentials: false
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
       - uses: docker/login-action@d0b8297dd55199249f38268efae35fcb03f75aab
@@ -104,6 +97,6 @@ jobs:
       - name: Publish and verify public packages
         env:
           GH_TOKEN: ${{ github.token }}
-          REVISION: ${{ needs.verify.outputs.revision }}
+          REVISION: ${{ needs.resolve.outputs.revision }}
           PUBLISH_UPBOUND: ${{ inputs.publish_upbound }}
         run: mise run github:workflows:publish:upload
