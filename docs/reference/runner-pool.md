@@ -304,8 +304,6 @@ you choose a mode.
 - No container of the pod is privileged. The daemon container gets all
   capabilities, which count only inside the pod, and its own cgroup tree. The
   containers of a job then count toward the daemon's resource limits.
-- The daemon starts through `dockerd-entrypoint.sh` from the image. A custom
-  image's own entrypoint does not run.
 - `docker run --privileged`, and so a Buildx `docker-container` builder, needs an
   image with [one more file](#privileged-containers-in-a-job).
 - The Kubernetes namespace still needs the `privileged` Pod Security level.

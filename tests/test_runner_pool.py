@@ -227,7 +227,6 @@ class RunnerPoolTests(unittest.TestCase):
         self.assertNotIn("hostUsers", shared)
         self.assertNotIn("runtimeClassName", shared)
         self.assertTrue(shared["initContainers"][1]["securityContext"]["privileged"])
-        self.assertNotIn("command", shared["initContainers"][1])
         self.assertFalse(pod["hostUsers"])
         self.assertEqual(pod["runtimeClassName"], "arc-docker")
         self.assertEqual(pod["containers"], shared["containers"])
@@ -237,9 +236,8 @@ class RunnerPoolTests(unittest.TestCase):
         init, daemon = pod["initContainers"]
         self.assertEqual(init, shared["initContainers"][0])
         self.assertEqual(daemon["securityContext"]["procMount"], "Unmasked")
-        self.assertEqual(daemon["command"], ["dockerd-entrypoint.sh"])
-        for field in ("args", "env", "image", "resources", "volumeMounts"):
-            self.assertEqual(daemon[field], shared["initContainers"][1][field])
+        same = {**shared["initContainers"][1], "securityContext": None}
+        self.assertEqual({**daemon, "securityContext": None}, same)
 
     def test_an_older_privileged_pool_must_choose_its_mode(self):
         request = example(docker=True)

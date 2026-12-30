@@ -355,7 +355,6 @@ spec:
                             procMount: Unmasked
                             seccompProfile: {type: Unconfined}
                             appArmorProfile: {type: Unconfined}
-                          command: [dockerd-entrypoint.sh]
                           {{- else }}
                           securityContext: {privileged: true}
                           {{- end }}
