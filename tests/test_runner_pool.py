@@ -236,6 +236,7 @@ class RunnerPoolTests(unittest.TestCase):
         init, daemon = pod["initContainers"]
         self.assertEqual(init, shared["initContainers"][0])
         self.assertEqual(daemon["securityContext"]["procMount"], "Unmasked")
+        self.assertNotIn("command", daemon)
         same = {**shared["initContainers"][1], "securityContext": None}
         self.assertEqual({**daemon, "securityContext": None}, same)
 
